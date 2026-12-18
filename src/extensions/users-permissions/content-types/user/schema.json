@@ -148,6 +148,12 @@
       "relation": "oneToOne",
       "target": "api::strava-connection.strava-connection",
       "mappedBy": "user"
+    },
+    "intervals_connection": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::intervals-connection.intervals-connection",
+      "mappedBy": "user"
     }
   }
 }

@@ -4,7 +4,7 @@ const COACH_ROLE = "coach";
 const RUN_TYPES = ["trote", "pista", "tirada_larga", "otro"] as const;
 const PHASES = ["temporada", "pretemporada", "tapering"] as const;
 const PLANNED_STATUSES = ["planned", "done", "skipped"] as const;
-const ACTIVITY_SOURCES = ["manual", "sheets_import", "strava"] as const;
+const ACTIVITY_SOURCES = ["manual", "sheets_import", "strava", "intervals"] as const;
 
 const PACE_PATTERN = /^\d{1,2}:[0-5]\d(-\d{1,2}:[0-5]\d)?$/;
 
