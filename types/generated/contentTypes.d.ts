@@ -452,6 +452,10 @@ export interface ApiClubClub extends Struct.CollectionTypeSchema {
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
+    users: Schema.Attribute.Relation<
+      'manyToMany',
+      'plugin::users-permissions.user'
+    >;
   };
 }
 
@@ -654,6 +658,51 @@ export interface ApiGroupOfAthleteGroupOfAthlete
       Schema.Attribute.Private;
     users: Schema.Attribute.Relation<
       'oneToMany',
+      'plugin::users-permissions.user'
+    >;
+  };
+}
+
+export interface ApiIntervalsConnectionIntervalsConnection
+  extends Struct.CollectionTypeSchema {
+  collectionName: 'intervals_connections';
+  info: {
+    description: 'Vincula un usuario con su athlete id de intervals.icu. Modo coach: la API key del coach lee al atleta. Sync por polling (cron).';
+    displayName: 'Conexi\u00F3n intervals.icu';
+    pluralName: 'intervals-connections';
+    singularName: 'intervals-connection';
+  };
+  options: {
+    draftAndPublish: false;
+  };
+  attributes: {
+    accessToken: Schema.Attribute.Text & Schema.Attribute.Private;
+    active: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
+    authMode: Schema.Attribute.Enumeration<['coach', 'oauth']> &
+      Schema.Attribute.Required &
+      Schema.Attribute.DefaultTo<'coach'>;
+    connectedAt: Schema.Attribute.DateTime & Schema.Attribute.Required;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    intervalsAthleteId: Schema.Attribute.String &
+      Schema.Attribute.Required &
+      Schema.Attribute.Unique;
+    lastSyncedAt: Schema.Attribute.DateTime;
+    lastSyncError: Schema.Attribute.Text;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::intervals-connection.intervals-connection'
+    > &
+      Schema.Attribute.Private;
+    publishedAt: Schema.Attribute.DateTime;
+    syncFrom: Schema.Attribute.DateTime & Schema.Attribute.Required;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    user: Schema.Attribute.Relation<
+      'oneToOne',
       'plugin::users-permissions.user'
     >;
   };
@@ -899,7 +948,7 @@ export interface ApiRunningActivityRunningActivity
   extends Struct.CollectionTypeSchema {
   collectionName: 'running_activities';
   info: {
-    description: 'Km realizados (manual, import Sheets o Strava). Independiente de workout-session.';
+    description: 'Km realizados (manual, import Sheets, Strava o intervals.icu). Independiente de workout-session.';
     displayName: 'Actividad de carrera';
     pluralName: 'running-activities';
     singularName: 'running-activity';
@@ -949,6 +998,13 @@ export interface ApiRunningActivityRunningActivity
         },
         number
       >;
+    elevationGain: Schema.Attribute.Integer &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      >;
     externalId: Schema.Attribute.String;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
@@ -977,13 +1033,21 @@ export interface ApiRunningActivityRunningActivity
       'api::planned-run.planned-run'
     >;
     publishedAt: Schema.Attribute.DateTime;
+    race: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     rawPayload: Schema.Attribute.JSON;
     source: Schema.Attribute.Enumeration<
-      ['manual', 'sheets_import', 'strava']
+      ['manual', 'sheets_import', 'strava', 'intervals']
     > &
       Schema.Attribute.Required &
       Schema.Attribute.DefaultTo<'manual'>;
     sourceKey: Schema.Attribute.String & Schema.Attribute.Unique;
+    trainingLoad: Schema.Attribute.Integer &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      >;
     type: Schema.Attribute.Enumeration<
       ['trote', 'pista', 'tirada_larga', 'otro']
     > &
@@ -1795,6 +1859,7 @@ export interface PluginUsersPermissionsUser
     birthdate: Schema.Attribute.Date;
     blocked: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     club: Schema.Attribute.Relation<'oneToOne', 'api::club.club'>;
+    clubs: Schema.Attribute.Relation<'manyToMany', 'api::club.club'>;
     confirmationToken: Schema.Attribute.String & Schema.Attribute.Private;
     confirmed: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     createdAt: Schema.Attribute.DateTime;
@@ -1810,6 +1875,10 @@ export interface PluginUsersPermissionsUser
         maxLength: 1;
       }>;
     height: Schema.Attribute.Integer;
+    intervals_connection: Schema.Attribute.Relation<
+      'oneToOne',
+      'api::intervals-connection.intervals-connection'
+    >;
     lastname: Schema.Attribute.String;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
@@ -1890,6 +1959,7 @@ declare module '@strapi/strapi' {
       'api::exercise.exercise': ApiExerciseExercise;
       'api::goal.goal': ApiGoalGoal;
       'api::group-of-athlete.group-of-athlete': ApiGroupOfAthleteGroupOfAthlete;
+      'api::intervals-connection.intervals-connection': ApiIntervalsConnectionIntervalsConnection;
       'api::new.new': ApiNewNew;
       'api::notification.notification': ApiNotificationNotification;
       'api::participacion.participacion': ApiParticipacionParticipacion;

@@ -5,7 +5,7 @@
     "singularName": "running-activity",
     "pluralName": "running-activities",
     "displayName": "Actividad de carrera",
-    "description": "Km realizados (manual, import Sheets o Strava). Independiente de workout-session."
+    "description": "Km realizados (manual, import Sheets, Strava o intervals.icu). Independiente de workout-session."
   },
   "options": {
     "draftAndPublish": false
@@ -50,7 +50,7 @@
     },
     "source": {
       "type": "enumeration",
-      "enum": ["manual", "sheets_import", "strava"],
+      "enum": ["manual", "sheets_import", "strava", "intervals"],
       "default": "manual",
       "required": true
     },
@@ -80,6 +80,18 @@
     "maxWatts": {
       "type": "integer",
       "min": 0
+    },
+    "trainingLoad": {
+      "type": "integer",
+      "min": 0
+    },
+    "elevationGain": {
+      "type": "integer",
+      "min": 0
+    },
+    "race": {
+      "type": "boolean",
+      "default": false
     },
     "rawPayload": {
       "type": "json"

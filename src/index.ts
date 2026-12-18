@@ -65,6 +65,11 @@ const AUTHENTICATED_RUNNING_ACTIONS = [
   'api::strava-connection.strava-connection.appStatus',
   'api::strava-connection.strava-connection.appConnect',
   'api::strava-connection.strava-connection.appDisconnect',
+  'api::intervals-connection.intervals-connection.appStatus',
+  'api::intervals-connection.intervals-connection.appConnect',
+  'api::intervals-connection.intervals-connection.appDisconnect',
+  'api::intervals-connection.intervals-connection.appSync',
+  'api::intervals-connection.intervals-connection.appFitness',
 ];
 
 const COACH_CLUB_ACTIONS = [

@@ -46,6 +46,9 @@ const formatActivity = (item) => ({
   avgCadence: item.avgCadence ?? null,
   avgWatts: item.avgWatts ?? null,
   maxWatts: item.maxWatts ?? null,
+  trainingLoad: item.trainingLoad ?? null,
+  elevationGain: item.elevationGain ?? null,
+  race: item.race === true,
   user: formatAthlete(item.user),
   plannedRun: item.planned_run
     ? {
@@ -131,12 +134,23 @@ const parseActivityFields = (
   }
 
   if (allowMetrics) {
-    for (const field of ["avgHr", "maxHr", "avgCadence", "avgWatts", "maxWatts"]) {
+    for (const field of [
+      "avgHr",
+      "maxHr",
+      "avgCadence",
+      "avgWatts",
+      "maxWatts",
+      "trainingLoad",
+      "elevationGain",
+    ]) {
       if (payload[field] !== undefined) {
         const parsed = parseOptionalInt(ctx, payload[field], field);
         if (parsed.error) return { error: parsed.error };
         if (parsed.value !== undefined) data[field] = parsed.value;
       }
+    }
+    if (payload.race !== undefined) {
+      data.race = Boolean(payload.race);
     }
     if (payload.rawPayload !== undefined) {
       data.rawPayload = payload.rawPayload;
@@ -224,7 +238,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
 
     if (source) {
       if (!ACTIVITY_SOURCES.includes(source as any)) {
-        return ctx.badRequest("source must be manual, sheets_import or strava");
+        return ctx.badRequest("source must be manual, sheets_import, strava or intervals");
       }
       filters.source = { $eq: source };
     }
@@ -388,7 +402,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
 
     const source = String(payload.source || "sheets_import").trim().toLowerCase();
     if (!ACTIVITY_SOURCES.includes(source as any) || source === "manual") {
-      return ctx.badRequest("source must be sheets_import or strava for upsert");
+      return ctx.badRequest("source must be sheets_import, strava or intervals for upsert");
     }
 
     const parsed = parseActivityFields(ctx, payload, {
