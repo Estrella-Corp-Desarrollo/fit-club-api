@@ -1,20 +1,19 @@
 /**
- * intervals.icu config (coach mode): one coach API key reads the athletes who
- * added the coach in intervals.icu. No OAuth in v1.
+ * intervals.icu config. Each club stores its own account in the
+ * intervals-account content type (admin panel); INTERVALS_API_KEY /
+ * INTERVALS_COACH_ID are the fallback for clubs without one. No OAuth in v1.
  */
 
 const INTERVALS_API = "https://intervals.icu/api/v1";
 
-const getIntervalsApiKey = () => String(process.env.INTERVALS_API_KEY || "").trim();
-
-const isIntervalsReady = () => Boolean(getIntervalsApiKey());
+const getEnvApiKey = () => String(process.env.INTERVALS_API_KEY || "").trim();
+const getEnvCoachId = () => String(process.env.INTERVALS_COACH_ID || "").trim();
 
 /** Cron rule for polling sync; default every 30 min. */
 const getIntervalsSyncRule = () =>
   String(process.env.INTERVALS_SYNC_CRON || "*/30 * * * *").trim();
 
 const isIntervalsSyncEnabled = () =>
-  isIntervalsReady() &&
   String(process.env.INTERVALS_SYNC_ENABLED ?? "true").toLowerCase() !== "false";
 
 /** intervals.icu athlete ids look like "i12345". */
@@ -27,8 +26,8 @@ const normalizeIntervalsAthleteId = (value: unknown) => {
 
 export {
   INTERVALS_API,
-  getIntervalsApiKey,
-  isIntervalsReady,
+  getEnvApiKey,
+  getEnvCoachId,
   getIntervalsSyncRule,
   isIntervalsSyncEnabled,
   normalizeIntervalsAthleteId,

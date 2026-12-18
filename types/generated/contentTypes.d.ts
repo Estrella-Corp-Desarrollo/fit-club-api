@@ -663,11 +663,46 @@ export interface ApiGroupOfAthleteGroupOfAthlete
   };
 }
 
+export interface ApiIntervalsAccountIntervalsAccount
+  extends Struct.CollectionTypeSchema {
+  collectionName: 'intervals_accounts';
+  info: {
+    description: 'Cuenta de intervals.icu que usa cada club (los atletas la agregan como coach). La API key solo se lee en el servidor: este tipo no tiene rutas p\u00FAblicas y nadie lo popula.';
+    displayName: 'Cuenta intervals.icu del club';
+    pluralName: 'intervals-accounts';
+    singularName: 'intervals-account';
+  };
+  options: {
+    draftAndPublish: false;
+  };
+  attributes: {
+    apiKey: Schema.Attribute.String &
+      Schema.Attribute.Required &
+      Schema.Attribute.Private;
+    club: Schema.Attribute.Relation<'oneToOne', 'api::club.club'>;
+    coachAthleteId: Schema.Attribute.String & Schema.Attribute.Required;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::intervals-account.intervals-account'
+    > &
+      Schema.Attribute.Private;
+    notes: Schema.Attribute.Text;
+    publishedAt: Schema.Attribute.DateTime;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+  };
+}
+
 export interface ApiIntervalsConnectionIntervalsConnection
   extends Struct.CollectionTypeSchema {
   collectionName: 'intervals_connections';
   info: {
-    description: 'Vincula un usuario con su athlete id de intervals.icu. Modo coach: la API key del coach lee al atleta. Sync por polling (cron).';
+    description: 'Vincula un usuario con su athlete id de intervals.icu. La key sale de la intervals-account del club o, si no hay, de INTERVALS_API_KEY. Sync por polling (cron).';
     displayName: 'Conexi\u00F3n intervals.icu';
     pluralName: 'intervals-connections';
     singularName: 'intervals-connection';
@@ -681,6 +716,7 @@ export interface ApiIntervalsConnectionIntervalsConnection
     authMode: Schema.Attribute.Enumeration<['coach', 'oauth']> &
       Schema.Attribute.Required &
       Schema.Attribute.DefaultTo<'coach'>;
+    club: Schema.Attribute.Relation<'manyToOne', 'api::club.club'>;
     connectedAt: Schema.Attribute.DateTime & Schema.Attribute.Required;
     createdAt: Schema.Attribute.DateTime;
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
@@ -1959,6 +1995,7 @@ declare module '@strapi/strapi' {
       'api::exercise.exercise': ApiExerciseExercise;
       'api::goal.goal': ApiGoalGoal;
       'api::group-of-athlete.group-of-athlete': ApiGroupOfAthleteGroupOfAthlete;
+      'api::intervals-account.intervals-account': ApiIntervalsAccountIntervalsAccount;
       'api::intervals-connection.intervals-connection': ApiIntervalsConnectionIntervalsConnection;
       'api::new.new': ApiNewNew;
       'api::notification.notification': ApiNotificationNotification;

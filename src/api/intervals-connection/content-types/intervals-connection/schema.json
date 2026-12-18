@@ -5,7 +5,7 @@
     "singularName": "intervals-connection",
     "pluralName": "intervals-connections",
     "displayName": "Conexión intervals.icu",
-    "description": "Vincula un usuario con su athlete id de intervals.icu. Modo coach: la API key del coach lee al atleta. Sync por polling (cron)."
+    "description": "Vincula un usuario con su athlete id de intervals.icu. La key sale de la intervals-account del club o, si no hay, de INTERVALS_API_KEY. Sync por polling (cron)."
   },
   "options": {
     "draftAndPublish": false
@@ -17,6 +17,11 @@
       "target": "plugin::users-permissions.user",
       "inversedBy": "intervals_connection"
     },
+    "club": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "api::club.club"
+    },
     "intervalsAthleteId": {
       "type": "string",
       "required": true,
@@ -24,7 +29,10 @@
     },
     "authMode": {
       "type": "enumeration",
-      "enum": ["coach", "oauth"],
+      "enum": [
+        "coach",
+        "oauth"
+      ],
       "default": "coach",
       "required": true
     },

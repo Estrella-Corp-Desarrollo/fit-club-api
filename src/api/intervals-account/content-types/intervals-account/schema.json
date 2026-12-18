@@ -1,0 +1,32 @@
+{
+  "kind": "collectionType",
+  "collectionName": "intervals_accounts",
+  "info": {
+    "singularName": "intervals-account",
+    "pluralName": "intervals-accounts",
+    "displayName": "Cuenta intervals.icu del club",
+    "description": "Cuenta de intervals.icu que usa cada club (los atletas la agregan como coach). La API key solo se lee en el servidor: este tipo no tiene rutas públicas y nadie lo popula."
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "club": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::club.club"
+    },
+    "coachAthleteId": {
+      "type": "string",
+      "required": true
+    },
+    "apiKey": {
+      "type": "string",
+      "required": true,
+      "private": true
+    },
+    "notes": {
+      "type": "text"
+    }
+  }
+}
