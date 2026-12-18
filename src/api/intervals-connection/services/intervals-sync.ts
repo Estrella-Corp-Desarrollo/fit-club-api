@@ -1,13 +1,14 @@
 /**
  * intervals.icu API client + polling sync → running-activity.
  *
- * Coach mode: the coach's API key (INTERVALS_API_KEY) reads every athlete that
- * added the coach in intervals.icu. intervals.icu has no webhooks for API keys,
- * so a cron (config/cron-tasks.ts) polls each active connection.
+ * Coach mode: the club's intervals.icu account (intervals-account content
+ * type, or INTERVALS_* env as fallback) reads every athlete that
+ * added that account as coach. intervals.icu has no webhooks for API keys, so a
+ * cron (config/cron-tasks.ts) polls each active connection.
  */
 
 import { connectUser } from "../../../utils/running-app";
-import { INTERVALS_API, getIntervalsApiKey } from "../../../utils/intervals-config";
+import { INTERVALS_API, getEnvApiKey, getEnvCoachId } from "../../../utils/intervals-config";
 import {
   isActivityAfter,
   isRunActivity,
@@ -16,6 +17,7 @@ import {
 } from "../../../utils/intervals-mapper";
 
 const CONNECTION_UID = "api::intervals-connection.intervals-connection";
+const ACCOUNT_UID = "api::intervals-account.intervals-account";
 const ACTIVITY_UID = "api::running-activity.running-activity";
 
 /** Re-read this many days before lastSyncedAt to pick up edits. */
@@ -27,6 +29,7 @@ const ATHLETE_DELAY_MS = 300;
 const FITNESS_CACHE_TTL_MS = 10 * 60 * 1000;
 
 type StrapiLike = {
+  db?: { query: (uid: string) => { findOne: (params: any) => Promise<any> } };
   entityService: {
     findMany: (uid: string, params: any) => Promise<any>;
     create: (uid: string, params: any) => Promise<any>;
@@ -57,9 +60,63 @@ const toDateOnly = (value: Date) => value.toISOString().slice(0, 10);
 const addDays = (value: Date, days: number) =>
   new Date(value.getTime() + days * 24 * 60 * 60 * 1000);
 
-const intervalsFetch = async (path: string, query: Record<string, string> = {}) => {
-  const apiKey = getIntervalsApiKey();
-  if (!apiKey) throw new IntervalsApiError(500, "INTERVALS_API_KEY no está configurada");
+/** Which intervals.icu account to call with. */
+type Credentials = {
+  apiKey: string;
+  coachId: string | null;
+  clubId: number | null;
+  source: "club" | "env";
+};
+
+const CREDENTIALS_CACHE_TTL_MS = 5 * 60 * 1000;
+const credentialsCache = new Map<string, { expires: number; value: Credentials | null }>();
+
+const envCredentials = (): Credentials | null => {
+  const apiKey = getEnvApiKey();
+  return apiKey ? { apiKey, coachId: getEnvCoachId() || null, clubId: null, source: "env" } : null;
+};
+
+/**
+ * The club's own intervals.icu account when both fields are set; otherwise the
+ * INTERVALS_* env account; null when neither exists.
+ */
+const resolveCredentials = async (
+  strapi: StrapiLike,
+  clubId: number | null | undefined,
+): Promise<Credentials | null> => {
+  const key = String(clubId || "env");
+  const cached = credentialsCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value;
+
+  let value: Credentials | null = null;
+  if (clubId && strapi.db) {
+    const account = await strapi.db.query(ACCOUNT_UID).findOne({
+      where: { club: { id: clubId } },
+      select: ["id", "coachAthleteId", "apiKey"],
+    });
+    const apiKey = String(account?.apiKey || "").trim();
+    const coachId = String(account?.coachAthleteId || "").trim().toLowerCase();
+    if (apiKey && coachId) value = { apiKey, coachId, clubId: Number(clubId), source: "club" };
+  }
+  value = value || envCredentials();
+
+  credentialsCache.set(key, { expires: Date.now() + CREDENTIALS_CACHE_TTL_MS, value });
+  return value;
+};
+
+/** Credentials for an existing connection: the club it was linked with, else the user's club. */
+const credentialsForConnection = (strapi: StrapiLike, connection: any) =>
+  resolveCredentials(strapi, connection?.club?.id || connection?.user?.club?.id || null);
+
+const intervalsFetch = async (
+  credentials: Credentials | null,
+  path: string,
+  query: Record<string, string> = {},
+) => {
+  const apiKey = credentials?.apiKey;
+  if (!apiKey) {
+    throw new IntervalsApiError(500, "El club no tiene una cuenta de intervals.icu configurada");
+  }
 
   const url = new URL(`${INTERVALS_API}${path}`);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -82,28 +139,40 @@ const intervalsFetch = async (path: string, query: Record<string, string> = {}) 
   return response.json();
 };
 
-const fetchAthlete = (athleteId: string) =>
-  intervalsFetch(`/athlete/${athleteId}`) as Promise<Record<string, unknown>>;
+const fetchAthlete = (credentials: Credentials | null, athleteId: string) =>
+  intervalsFetch(credentials, `/athlete/${athleteId}`) as Promise<Record<string, unknown>>;
 
-const fetchActivities = (athleteId: string, oldest: string, newest: string) =>
-  intervalsFetch(`/athlete/${athleteId}/activities`, { oldest, newest }) as Promise<
+const fetchActivities = (
+  credentials: Credentials | null,
+  athleteId: string,
+  oldest: string,
+  newest: string,
+) =>
+  intervalsFetch(credentials, `/athlete/${athleteId}/activities`, { oldest, newest }) as Promise<
     Record<string, unknown>[]
   >;
 
-const fetchWellness = (athleteId: string, oldest: string, newest: string) =>
-  intervalsFetch(`/athlete/${athleteId}/wellness`, { oldest, newest }) as Promise<
+const fetchWellness = (
+  credentials: Credentials | null,
+  athleteId: string,
+  oldest: string,
+  newest: string,
+) =>
+  intervalsFetch(credentials, `/athlete/${athleteId}/wellness`, { oldest, newest }) as Promise<
     Record<string, unknown>[]
   >;
 
 /**
- * Athletes who added the coach (INTERVALS_COACH_ID) in intervals.icu.
+ * Athletes who added the club's intervals.icu account as coach.
  * icu_permission is READ or WRITE (WRITE also allows editing their calendar).
  */
-const fetchCoachAthletes = async () => {
-  const coachId = String(process.env.INTERVALS_COACH_ID || "").trim();
-  if (!coachId) throw new IntervalsApiError(500, "INTERVALS_COACH_ID no está configurada");
+const fetchCoachAthletes = async (credentials: Credentials | null) => {
+  const coachId = credentials?.coachId;
+  if (!coachId) {
+    throw new IntervalsApiError(500, "Falta el athlete id de la cuenta de intervals.icu del club");
+  }
 
-  const rows = (await intervalsFetch(`/athlete/${coachId}/followers`)) as any[];
+  const rows = (await intervalsFetch(credentials, `/athlete/${coachId}/followers`)) as any[];
   return (rows || [])
     .filter((row) => row?.id && row.id !== coachId)
     .map((row) => ({
@@ -115,11 +184,13 @@ const fetchCoachAthletes = async () => {
     }));
 };
 
+const CONNECTION_POPULATE = { user: { populate: { club: true } }, club: true };
+
 const findConnectionByUserId = async (strapi: StrapiLike, userId: number) => {
   const rows = (await strapi.entityService.findMany(CONNECTION_UID, {
     filters: { user: { id: { $eq: userId } } },
     limit: 1,
-    populate: { user: true },
+    populate: CONNECTION_POPULATE,
   } as any)) as any[];
 
   return rows[0] || null;
@@ -129,7 +200,7 @@ const findConnectionByAthleteId = async (strapi: StrapiLike, athleteId: string) 
   const rows = (await strapi.entityService.findMany(CONNECTION_UID, {
     filters: { intervalsAthleteId: { $eq: athleteId } },
     limit: 1,
-    populate: { user: true },
+    populate: CONNECTION_POPULATE,
   } as any)) as any[];
 
   return rows[0] || null;
@@ -237,7 +308,9 @@ const syncConnection = async (strapi: StrapiLike, connection: any) => {
   const summary = { created: 0, updated: 0, skipped: 0, skippedReasons: {} as Record<string, number> };
 
   try {
+    const credentials = await credentialsForConnection(strapi, connection);
     const activities = await fetchActivities(
+      credentials,
       connection.intervalsAthleteId,
       toDateOnly(oldest),
       toDateOnly(addDays(now, 1)),
@@ -282,7 +355,7 @@ const syncAllConnections = async (strapi: StrapiLike) => {
   try {
     const connections = (await strapi.entityService.findMany(CONNECTION_UID, {
       filters: { active: { $eq: true } },
-      populate: { user: true },
+      populate: CONNECTION_POPULATE,
       limit: -1,
     } as any)) as any[];
 
@@ -305,12 +378,17 @@ const syncAllConnections = async (strapi: StrapiLike) => {
 const fitnessCache = new Map<string, { expires: number; value: any[] }>();
 
 /** Daily CTL (fitness), ATL (fatigue), form and wellness; read live, not stored. */
-const getFitness = async (athleteId: string, oldest: string, newest: string) => {
+const getFitness = async (
+  credentials: Credentials | null,
+  athleteId: string,
+  oldest: string,
+  newest: string,
+) => {
   const key = `${athleteId}|${oldest}|${newest}`;
   const cached = fitnessCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.value;
 
-  const rows = await fetchWellness(athleteId, oldest, newest);
+  const rows = await fetchWellness(credentials, athleteId, oldest, newest);
   const round1 = (n: unknown) => (n == null ? null : Math.round(Number(n) * 10) / 10);
   const value = (rows || []).map((row: any) => {
     const ctl = row.ctl ?? null;
@@ -341,6 +419,7 @@ const linkConnection = async (
   user: { id: number },
   athleteId: string,
   backfillDays = 0,
+  clubId: number | null = null,
 ) => {
   const existingForAthlete = await findConnectionByAthleteId(strapi, athleteId);
   if (
@@ -371,16 +450,17 @@ const linkConnection = async (
     lastSyncError: null,
     active: true,
     user: connectUser(user),
+    club: clubId ? { connect: [{ id: clubId }] } : { set: [] },
   };
 
   const saved = target
     ? await strapi.entityService.update(CONNECTION_UID, target.id, {
         data,
-        populate: { user: true },
+        populate: CONNECTION_POPULATE,
       } as any)
     : await strapi.entityService.create(CONNECTION_UID, {
         data,
-        populate: { user: true },
+        populate: CONNECTION_POPULATE,
       } as any);
 
   const sync = await syncConnection(strapi, saved);
@@ -392,18 +472,31 @@ const detailCache = new Map<string, { expires: number; value: any }>();
 const DETAIL_CACHE_TTL_MS = 30 * 60 * 1000;
 
 /** Raw activity detail with laps/series (intervals=true); cached 30 min. */
-const getActivityDetailRaw = async (intervalsActivityId: string) => {
+const getActivityDetailRaw = async (
+  credentials: Credentials | null,
+  intervalsActivityId: string,
+) => {
   const cached = detailCache.get(intervalsActivityId);
   if (cached && cached.expires > Date.now()) return cached.value;
 
-  const value = await intervalsFetch(`/activity/${intervalsActivityId}`, { intervals: "true" });
+  const value = await intervalsFetch(credentials, `/activity/${intervalsActivityId}`, {
+    intervals: "true",
+  });
   detailCache.set(intervalsActivityId, { expires: Date.now() + DETAIL_CACHE_TTL_MS, value });
   return value;
 };
 
 /** Calendar events (planned workouts, races, notes) — read only. */
-const getEvents = async (athleteId: string, oldest: string, newest: string) => {
-  const rows = (await intervalsFetch(`/athlete/${athleteId}/events`, { oldest, newest })) as any[];
+const getEvents = async (
+  credentials: Credentials | null,
+  athleteId: string,
+  oldest: string,
+  newest: string,
+) => {
+  const rows = (await intervalsFetch(credentials, `/athlete/${athleteId}/events`, {
+    oldest,
+    newest,
+  })) as any[];
   return (rows || []).map((event) => ({
     id: event.id,
     date: event.start_date_local || null,
@@ -434,8 +527,11 @@ const getLastIntervalsActivityByUser = async (strapi: StrapiLike, userIds: numbe
   return result;
 };
 
+export type { Credentials };
 export {
   CONNECTION_UID,
+  resolveCredentials,
+  credentialsForConnection,
   IntervalsApiError,
   fetchAthlete,
   fetchCoachAthletes,

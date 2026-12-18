@@ -7,20 +7,37 @@ API key del coach.
 > Actividades que llegan a intervals.icu **desde Strava** vienen vacías por la API
 > (términos de Strava) y se ignoran (`strava_stub`).
 
+## Cuenta de intervals.icu por club
+
+Cada club usa **su propia** cuenta de intervals.icu: los atletas agregan esa cuenta como
+coach y cualquier coach del club en FitClub ve la misma lista y vincula.
+
+Se configura en el panel de Strapi → **Cuenta intervals.icu del club**
+(`intervals-account`): `club`, `coachAthleteId` (`i12345`) y `apiKey` (Settings →
+Developer Settings de esa cuenta).
+
+- La key vive en su propio content-type (no en `club`): varios controladores devuelven
+  el club populado sin sanitizar y la filtrarían. `intervals-account` no tiene rutas
+  (`/api/intervals-accounts` → 404) y nadie lo popula.
+- Cada `intervals-connection` guarda el `club` con el que se vinculó; la sync y las
+  lecturas usan la cuenta de ese club (si falta, la del club del usuario).
+- Club sin cuenta → se usan `INTERVALS_API_KEY` / `INTERVALS_COACH_ID` (respaldo). Si
+  tampoco existen, los endpoints de coach responden `meta.configured: false` y
+  vincular devuelve un mensaje para configurarla.
+
 ## Variables de entorno
 
 | Variable | Uso |
 | -------- | --- |
-| `INTERVALS_API_KEY` | API key del coach (intervals.icu → Settings → Developer Settings). Obligatoria. |
-| `INTERVALS_COACH_ID` | Athlete id del coach (`i12345`); se muestra al atleta como pista. |
+| `INTERVALS_API_KEY` | Respaldo: API key para clubes sin `intervals-account`. |
+| `INTERVALS_COACH_ID` | Respaldo: athlete id de esa cuenta (`i12345`). |
 | `INTERVALS_SYNC_CRON` | Regla cron del polling. Default `*/30 * * * *`. |
 | `INTERVALS_SYNC_ENABLED` | `false` apaga el polling. |
 | `CRON_ENABLED` | Cron de Strapi en general (default `true`). |
 
 ## Alta de un atleta
 
-1. En intervals.icu el atleta conecta su reloj y agrega al coach del club
-   (`INTERVALS_COACH_ID`).
+1. En intervals.icu el atleta conecta su reloj y agrega como coach a la cuenta del club.
 2. El coach abre **Miembros → Vincular intervals.icu** en FitClubWeb: la lista sale de
    `GET /athlete/{coachId}/followers` (id, nombre, foto, permiso READ/WRITE; sin email)
    cruzada con los usuarios del club activo, con sugerencia por nombre

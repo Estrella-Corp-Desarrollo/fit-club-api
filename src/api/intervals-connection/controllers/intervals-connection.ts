@@ -14,7 +14,7 @@ import {
   isValidDateOnly,
   respondAccessError,
 } from "../../../utils/running-app";
-import { isIntervalsReady, normalizeIntervalsAthleteId } from "../../../utils/intervals-config";
+import { normalizeIntervalsAthleteId } from "../../../utils/intervals-config";
 import { fullName, suggestUser } from "../../../utils/intervals-match";
 import {
   mapActivityDetail,
@@ -24,6 +24,7 @@ import {
 } from "../../../utils/intervals-insights";
 import {
   CONNECTION_UID,
+  credentialsForConnection,
   fetchAthlete,
   fetchCoachAthletes,
   findConnectionByUserId,
@@ -32,6 +33,7 @@ import {
   getFitness,
   getLastIntervalsActivityByUser,
   linkConnection,
+  resolveCredentials,
   syncConnection,
 } from "../services/intervals-sync";
 
@@ -77,7 +79,8 @@ const formatConnection = (connection) =>
       }
     : null;
 
-const coachIdForHints = () => String(process.env.INTERVALS_COACH_ID || "").trim() || null;
+const NOT_CONFIGURED =
+  "Tu club aún no tiene una cuenta de intervals.icu configurada. Pídele al administrador que la agregue.";
 
 const parseBackfillDays = (value) => {
   const days = Number(value ?? 0);
@@ -118,6 +121,8 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     const authUser = ctx.state.user;
     if (!authUser) return ctx.unauthorized("Authentication required");
 
+    const actor = await getAuthenticatedUserWithClub(strapi, authUser.id);
+    const credentials = await resolveCredentials(strapi as any, actor?.club?.id);
     const connection = await findConnectionByUserId(strapi as any, authUser.id);
     const active =
       connection && connection.active !== false ? formatConnection(connection) : null;
@@ -125,9 +130,9 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     return ctx.send({
       data: active,
       meta: {
-        ready: isIntervalsReady(),
+        ready: Boolean(credentials),
         connected: Boolean(active),
-        coachAthleteId: coachIdForHints(),
+        coachAthleteId: credentials?.coachId || null,
       },
     });
   },
@@ -140,12 +145,11 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     const authUser = ctx.state.user;
     if (!authUser) return ctx.unauthorized("Authentication required");
 
-    if (!isIntervalsReady()) {
-      return ctx.badRequest("intervals.icu no está configurado en el servidor (INTERVALS_API_KEY).");
-    }
-
     const actor = await getAuthenticatedUserWithClub(strapi, authUser.id);
     if (!actor) return ctx.unauthorized("Authentication required");
+
+    const credentials = await resolveCredentials(strapi as any, actor?.club?.id);
+    if (!credentials) return ctx.badRequest(NOT_CONFIGURED);
 
     const payload = getPayload(ctx);
     const athleteId = normalizeIntervalsAthleteId(payload.athleteId);
@@ -159,9 +163,9 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     }
 
     try {
-      await fetchAthlete(athleteId);
+      await fetchAthlete(credentials, athleteId);
     } catch (error: any) {
-      const coachId = coachIdForHints();
+      const coachId = credentials.coachId;
       if (error?.status === 403 || error?.status === 401 || error?.status === 404) {
         return ctx.badRequest(
           `No tenemos acceso a ${athleteId}. En intervals.icu agrega al coach del club` +
@@ -172,7 +176,13 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
       return ctx.badRequest("No se pudo contactar a intervals.icu. Intenta de nuevo.");
     }
 
-    const result = await linkConnection(strapi as any, actor, athleteId, backfillDays);
+    const result = await linkConnection(
+      strapi as any,
+      actor,
+      athleteId,
+      backfillDays,
+      credentials.clubId,
+    );
     if ("error" in result) return ctx.badRequest(result.error);
 
     return ctx.send({
@@ -247,7 +257,8 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     }
 
     try {
-      const data = await getFitness(connection.intervalsAthleteId, oldest, newest);
+      const credentials = await credentialsForConnection(strapi as any, connection);
+      const data = await getFitness(credentials, connection.intervalsAthleteId, oldest, newest);
       return ctx.send({ data, meta: { connected: true, oldest, newest } });
     } catch (error: any) {
       strapi.log.warn(`[intervals] fitness failed: ${error?.message || error}`);
@@ -262,13 +273,15 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
   async appCoachAthletes(ctx) {
     const guard = await requireCoachClub(strapi, ctx);
     if (guard.denied) return guard.response;
-    if (!isIntervalsReady()) {
-      return ctx.badRequest("intervals.icu no está configurado en el servidor.");
+
+    const credentials = await resolveCredentials(strapi as any, guard.clubId);
+    if (!credentials?.coachId) {
+      return ctx.send({ data: [], meta: { configured: false, message: NOT_CONFIGURED } });
     }
 
     let athletes;
     try {
-      athletes = await fetchCoachAthletes();
+      athletes = await fetchCoachAthletes(credentials);
     } catch (error: any) {
       strapi.log.warn(`[intervals] coach athletes failed: ${error?.message || error}`);
       return ctx.badRequest("No se pudo leer tu lista de atletas en intervals.icu.");
@@ -317,7 +330,9 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     return ctx.send({
       data,
       meta: {
-        coachAthleteId: coachIdForHints(),
+        configured: true,
+        accountSource: credentials.source,
+        coachAthleteId: credentials.coachId,
         members: members.map(formatMember),
         unlinkedMembers: unlinkedMembers.map(formatMember),
       },
@@ -341,17 +356,28 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     const access = await assertClubAthleteAccess(strapi, ctx.state.user, payload.userId);
     if (access.error) return respondAccessError(ctx, access);
 
+    const credentials = await resolveCredentials(strapi as any, guard.clubId);
+    if (!credentials?.coachId) return ctx.badRequest(NOT_CONFIGURED);
+
     try {
-      const athletes = await fetchCoachAthletes();
+      const athletes = await fetchCoachAthletes(credentials);
       if (!athletes.some((athlete) => athlete.athleteId === athleteId)) {
-        return ctx.badRequest(`${athleteId} no te tiene como coach en intervals.icu.`);
+        return ctx.badRequest(
+          `${athleteId} no tiene como coach a la cuenta del club (${credentials.coachId}) en intervals.icu.`,
+        );
       }
     } catch (error: any) {
       strapi.log.warn(`[intervals] coach link check failed: ${error?.message || error}`);
       return ctx.badRequest("No se pudo contactar a intervals.icu. Intenta de nuevo.");
     }
 
-    const result = await linkConnection(strapi as any, access.target, athleteId, backfillDays);
+    const result = await linkConnection(
+      strapi as any,
+      access.target,
+      athleteId,
+      backfillDays,
+      credentials.clubId,
+    );
     if ("error" in result) return ctx.badRequest(result.error);
 
     return ctx.send({
@@ -444,7 +470,8 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
       }
 
       try {
-        const rows = await getFitness(connection.intervalsAthleteId, oldest, newest);
+        const credentials = await credentialsForConnection(strapi as any, connection);
+        const rows = await getFitness(credentials, connection.intervalsAthleteId, oldest, newest);
         data.push({
           user: formatMember(member),
           connected: true,
@@ -496,7 +523,11 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     }
 
     try {
-      const detail = await getActivityDetailRaw(activity.externalId);
+      const connection = await findConnectionByUserId(strapi as any, activity.user.id);
+      const credentials = connection
+        ? await credentialsForConnection(strapi as any, connection)
+        : await resolveCredentials(strapi as any, access.target?.club?.id);
+      const detail = await getActivityDetailRaw(credentials, activity.externalId);
       return ctx.send({ data: mapActivityDetail(detail), meta: { available: true } });
     } catch (error: any) {
       strapi.log.warn(`[intervals] activity detail ${activity.externalId}: ${error?.message || error}`);
@@ -524,7 +555,13 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     }
 
     try {
-      const data = await getEvents(connection.intervalsAthleteId, range.oldest, range.newest);
+      const credentials = await credentialsForConnection(strapi as any, connection);
+      const data = await getEvents(
+        credentials,
+        connection.intervalsAthleteId,
+        range.oldest,
+        range.newest,
+      );
       return ctx.send({ data, meta: { connected: true, ...range } });
     } catch (error: any) {
       strapi.log.warn(`[intervals] events ${connection.intervalsAthleteId}: ${error?.message || error}`);
