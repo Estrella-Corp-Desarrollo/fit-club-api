@@ -173,4 +173,101 @@ const mapActivityDetail = (activity: any) => {
   };
 };
 
-export { formBand, summarizeFitness, sundayOf, weeklyBuckets, mapActivityDetail };
+/* ---------- Best efforts and VDOT (Jack Daniels' formulas) ---------- */
+
+const EFFORT_DISTANCES = [
+  { key: "1k", label: "1 km", meters: 1000 },
+  { key: "5k", label: "5K", meters: 5000 },
+  { key: "10k", label: "10K", meters: 10000 },
+  { key: "half", label: "Medio maratón", meters: 21097.5 },
+  { key: "marathon", label: "Maratón", meters: 42195 },
+];
+
+/** Shorter efforts are too sensitive to GPS spikes to estimate VDOT from. */
+const VDOT_MIN_METERS = 5000;
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+/** Oxygen cost (ml/kg/min) of running at v metres per minute. */
+const vo2AtVelocity = (v: number) => -4.6 + 0.182258 * v + 0.000104 * v * v;
+
+/** Inverse of vo2AtVelocity: metres per minute for a given oxygen cost. */
+const velocityForVo2 = (vo2: number) =>
+  (-0.182258 + Math.sqrt(0.182258 ** 2 + 4 * 0.000104 * (vo2 + 4.6))) / (2 * 0.000104);
+
+/** Daniels' VDOT for a race-like effort: oxygen cost over the share of VO2max sustainable that long. */
+const vdotFromEffort = (meters: number, seconds: number) => {
+  if (!meters || !seconds) return null;
+  const minutes = seconds / 60;
+  const share =
+    0.8 + 0.1894393 * Math.exp(-0.012778 * minutes) + 0.2989558 * Math.exp(-0.1932605 * minutes);
+  return vo2AtVelocity(meters / minutes) / share;
+};
+
+/** Seconds per km at a share of VDOT. */
+const paceAtShare = (vdot: number, share: number) => Math.round(60000 / velocityForVo2(vdot * share));
+
+/**
+ * Reference training paces (s/km) for a VDOT, matching the profile fields:
+ * easy 62–70%, threshold 88%, interval 97.5%, series (repetition) 105%.
+ */
+const trainingPaces = (vdot: number) => ({
+  easy: { fast: paceAtShare(vdot, 0.7), slow: paceAtShare(vdot, 0.62) },
+  threshold: paceAtShare(vdot, 0.88),
+  interval: paceAtShare(vdot, 0.975),
+  series: paceAtShare(vdot, 1.05),
+});
+
+/**
+ * Best time per standard distance from an intervals.icu pace curve
+ * (parallel arrays distance / values / activity_id) plus the activity it came from.
+ */
+const bestEfforts = (curve: any, activities: Record<string, any> = {}) => {
+  const distances: number[] = Array.isArray(curve?.distance) ? curve.distance : [];
+  const values: number[] = Array.isArray(curve?.values) ? curve.values : [];
+  const activityIds: string[] = Array.isArray(curve?.activity_id) ? curve.activity_id : [];
+
+  return EFFORT_DISTANCES.map((target) => {
+    const index = distances.findIndex((distance) => distance >= target.meters - 0.5);
+    if (index < 0 || !values[index]) return null;
+    const seconds = Math.round((values[index] * target.meters) / distances[index]);
+    const activity = activities?.[activityIds[index]];
+    const vdot = target.meters >= VDOT_MIN_METERS ? vdotFromEffort(target.meters, seconds) : null;
+    return {
+      key: target.key,
+      label: target.label,
+      meters: target.meters,
+      seconds,
+      paceSecPerKm: Math.round(seconds / (target.meters / 1000)),
+      vdot: vdot ? round1(vdot) : null,
+      activity: activity
+        ? {
+            id: activity.id,
+            name: activity.name || null,
+            date: activity.start_date_local ? String(activity.start_date_local).slice(0, 10) : null,
+            race: Boolean(activity.race),
+          }
+        : null,
+    };
+  }).filter(Boolean);
+};
+
+/** Highest VDOT among the efforts long enough to trust, with the effort it came from. */
+const estimateVdot = (efforts: any[]) => {
+  const best = (efforts || [])
+    .filter((effort) => effort?.vdot)
+    .reduce((top, effort) => (!top || effort.vdot > top.vdot ? effort : top), null);
+  return best ? { value: best.vdot, fromKey: best.key, fromLabel: best.label } : null;
+};
+
+export {
+  formBand,
+  summarizeFitness,
+  sundayOf,
+  weeklyBuckets,
+  mapActivityDetail,
+  bestEfforts,
+  estimateVdot,
+  trainingPaces,
+  vdotFromEffort,
+};

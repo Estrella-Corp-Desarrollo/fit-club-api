@@ -17,7 +17,10 @@ import {
 import { normalizeIntervalsAthleteId } from "../../../utils/intervals-config";
 import { fullName, suggestUser } from "../../../utils/intervals-match";
 import {
+  bestEfforts,
+  estimateVdot,
   mapActivityDetail,
+  trainingPaces,
   summarizeFitness,
   sundayOf,
   weeklyBuckets,
@@ -31,6 +34,7 @@ import {
   getActivityDetailRaw,
   getEvents,
   getFitness,
+  getPaceCurve,
   getLastIntervalsActivityByUser,
   linkConnection,
   resolveCredentials,
@@ -61,6 +65,9 @@ const parseRange = (query, { pastDays, futureDays = 0, maxDays }) => {
   return span < 0 || span > maxDays ? null : { oldest, newest };
 };
 const DEFAULT_FITNESS_DAYS = 90;
+const DEFAULT_BEST_EFFORT_DAYS = 84;
+const MIN_BEST_EFFORT_DAYS = 28;
+const MAX_BEST_EFFORT_DAYS = 365;
 const MAX_FITNESS_DAYS = 365;
 
 const formatConnection = (connection) =>
@@ -566,6 +573,61 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     } catch (error: any) {
       strapi.log.warn(`[intervals] events ${connection.intervalsAthleteId}: ${error?.message || error}`);
       return ctx.send({ data: [], meta: { connected: true, unavailable: true, ...range } });
+    }
+  },
+  /**
+   * GET /app/intervals/best-efforts?userId=&days=84 — best running time per
+   * distance (1K … marathon) in the last N days, the VDOT the longer ones
+   * imply, and heart-rate settings. Information only: nothing is saved.
+   */
+  async appBestEfforts(ctx) {
+    const authUser = ctx.state.user;
+    if (!authUser) return ctx.unauthorized("Authentication required");
+
+    const access = await assertClubAthleteAccess(strapi, authUser, ctx.query?.userId || authUser.id);
+    if (access.error) return respondAccessError(ctx, access);
+
+    const requested = Number.parseInt(String(ctx.query?.days ?? ""), 10);
+    const days = Number.isFinite(requested)
+      ? Math.min(Math.max(requested, MIN_BEST_EFFORT_DAYS), MAX_BEST_EFFORT_DAYS)
+      : DEFAULT_BEST_EFFORT_DAYS;
+    const today = new Date();
+    const newest = dateOnly(today);
+    const oldest = dateOnly(new Date(today.getTime() - (days - 1) * DAY_MS));
+
+    const connection = await findConnectionByUserId(strapi as any, access.target.id);
+    if (!connection || connection.active === false) {
+      return ctx.send({ data: null, meta: { connected: false, days, oldest, newest } });
+    }
+
+    try {
+      const credentials = await credentialsForConnection(strapi as any, connection);
+      const [paceData, athlete] = await Promise.all([
+        getPaceCurve(credentials, connection.intervalsAthleteId, oldest, newest),
+        fetchAthlete(credentials, connection.intervalsAthleteId).catch(() => null),
+      ]);
+      const efforts = bestEfforts(paceData.curve, paceData.activities);
+      const vdot = estimateVdot(efforts);
+      const runSettings = Array.isArray((athlete as any)?.sportSettings)
+        ? (athlete as any).sportSettings.find((setting) => setting?.types?.includes("Run"))
+        : null;
+
+      return ctx.send({
+        data: {
+          efforts,
+          vdot,
+          paces: vdot ? trainingPaces(vdot.value) : null,
+          heartRate: {
+            max: runSettings?.max_hr ?? null,
+            threshold: runSettings?.lthr ?? null,
+            resting: (athlete as any)?.icu_resting_hr ?? null,
+          },
+        },
+        meta: { connected: true, days, oldest, newest },
+      });
+    } catch (error: any) {
+      strapi.log.warn(`[intervals] best efforts ${connection.intervalsAthleteId}: ${error?.message || error}`);
+      return ctx.send({ data: null, meta: { connected: true, unavailable: true, days, oldest, newest } });
     }
   },
 }));

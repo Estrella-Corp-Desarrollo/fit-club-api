@@ -72,5 +72,11 @@ export default {
       handler: "intervals-connection.appEvents",
       config: { policies: [], middlewares: [] },
     },
+    {
+      method: "GET",
+      path: "/app/intervals/best-efforts",
+      handler: "intervals-connection.appBestEfforts",
+      config: { policies: [], middlewares: [] },
+    },
   ],
 };

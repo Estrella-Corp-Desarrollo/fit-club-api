@@ -486,6 +486,31 @@ const getActivityDetailRaw = async (
   return value;
 };
 
+const paceCurveCache = new Map<string, { expires: number; value: any }>();
+
+/** Best running pace per distance between two dates, plus the activities the points came from. */
+const getPaceCurve = async (
+  credentials: Credentials | null,
+  athleteId: string,
+  oldest: string,
+  newest: string,
+) => {
+  const key = `${athleteId}:${oldest}:${newest}`;
+  const cached = paceCurveCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value;
+
+  const response = (await intervalsFetch(credentials, `/athlete/${athleteId}/pace-curves`, {
+    type: "Run",
+    curves: `r.${oldest}.${newest}`,
+  })) as any;
+  const value = {
+    curve: Array.isArray(response?.list) ? response.list[0] || null : null,
+    activities: response?.activities || {},
+  };
+  paceCurveCache.set(key, { expires: Date.now() + DETAIL_CACHE_TTL_MS, value });
+  return value;
+};
+
 /** Calendar events (planned workouts, races, notes) — read only. */
 const getEvents = async (
   credentials: Credentials | null,
@@ -538,6 +563,7 @@ export {
   linkConnection,
   getActivityDetailRaw,
   getEvents,
+  getPaceCurve,
   getLastIntervalsActivityByUser,
   findConnectionByUserId,
   findConnectionByAthleteId,

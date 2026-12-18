@@ -61,6 +61,7 @@ Developer Settings de esa cuenta).
 | `GET` | `/app/intervals/coach/fitness` | Coach: por miembro del club activo, forma/CTL/ATL/rampa/HRV/FC reposo de hoy, banda (`transition`/`fresh`/`grey`/`optimal`/`high_risk`) y alertas (`ramp_rate`, `high_fatigue`, `resting_hr_high`, `hrv_low`) contra su línea base de 28 días |
 | `GET` | `/app/intervals/activities/:id/detail` | `:id` = running-activity. En vivo: tiempo en zonas de FC (bpm) y de ritmo, vueltas/series. Caché 30 min |
 | `GET` | `/app/intervals/events?userId=&oldest=&newest=` | Calendario del atleta en intervals.icu (planeados, carreras, notas), solo lectura. Default −7…+28 días, máx 120 |
+| `GET` | `/app/intervals/best-efforts?userId=&days=84` | Mejor tiempo por distancia (1 km, 5K, 10K, medio, maratón) en los últimos N días (28–365, default 84) con la actividad de origen, VDOT de Daniels (solo esfuerzos de 5K o más), ritmos de referencia E/T/I/R y FC máx/umbral/reposo de intervals.icu. Solo informativo: no guarda nada |
 
 **Sin conexión no hay error:** los GET responden 200 con `data` vacía y `meta.connected: false`;
 si intervals.icu no responde, `meta.unavailable: true` (detalle: `meta.available: false` con
