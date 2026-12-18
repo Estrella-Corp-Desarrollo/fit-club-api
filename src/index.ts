@@ -70,9 +70,16 @@ const AUTHENTICATED_RUNNING_ACTIONS = [
   'api::intervals-connection.intervals-connection.appDisconnect',
   'api::intervals-connection.intervals-connection.appSync',
   'api::intervals-connection.intervals-connection.appFitness',
+  'api::intervals-connection.intervals-connection.appSummary',
+  'api::intervals-connection.intervals-connection.appActivityDetail',
+  'api::intervals-connection.intervals-connection.appEvents',
 ];
 
 const COACH_CLUB_ACTIONS = [
+  'api::intervals-connection.intervals-connection.appCoachAthletes',
+  'api::intervals-connection.intervals-connection.appCoachLink',
+  'api::intervals-connection.intervals-connection.appCoachUnlink',
+  'api::intervals-connection.intervals-connection.appCoachFitness',
   'api::user.user.appGetClubs',
   'api::user.user.appSetActiveClub',
   'api::user.user.appAddClub',
