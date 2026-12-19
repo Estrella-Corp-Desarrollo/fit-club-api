@@ -661,10 +661,40 @@ export const buildRanking = ({
       0,
     );
 
+    // Per planned week of the month: km %, long run and track sessions, score.
+    const weekStats = unique(monthPlan.map((row) => `${row.week}|${row.year}`)).map((weekKey) => {
+      const [week, weekYear] = weekKey.split("|").map(Number);
+      const key = makeKey(athlete, week, weekYear);
+      const weekPlanned = planMap[key] || 0;
+      const weekReal = realMap[key] || 0;
+      const percent = weekPlanned > 0 ? capPercent((weekReal / weekPlanned) * 100) : 0;
+      const sessions = getWeekSessions(athlete, week, weekYear);
+      return {
+        percent,
+        over: weekPlanned > 0 && weekReal > weekPlanned * (OVER_PERCENT / 100),
+        ...sessions,
+        score: weekScore({ kmPercent: percent, ...sessions }),
+      };
+    });
+    const weeksCount = weekStats.length;
+
     return {
       percent: planned > 0 ? capPercent((real / planned) * 100) : null,
       planned,
       real,
+      weeks: weeksCount,
+      metWeeks: weekStats.filter((week) => week.percent >= MET_PERCENT).length,
+      overWeeks: weekStats.filter((week) => week.over).length,
+      longPlanned: weekStats.filter((week) => week.longPlanned).length,
+      longDone: weekStats.filter((week) => week.longPlanned && week.longDone).length,
+      trackPlanned: weekStats.reduce((sum, week) => sum + week.trackPlanned, 0),
+      trackDone: weekStats.reduce(
+        (sum, week) => sum + Math.min(week.trackDone, week.trackPlanned),
+        0,
+      ),
+      score: weeksCount
+        ? Math.round(weekStats.reduce((sum, week) => sum + week.score, 0) / weeksCount)
+        : null,
     };
   };
 
@@ -682,10 +712,19 @@ export const buildRanking = ({
       const average = values.length
         ? values.reduce((sum, value) => sum + value, 0) / values.length
         : 0;
+      const scores = [first?.score, second?.score].filter(
+        (value) => value !== null && value !== undefined,
+      ) as number[];
+      const score = scores.length
+        ? Math.round(scores.reduce((sum, value) => sum + value, 0) / scores.length)
+        : null;
 
-      return { athlete, average, first, second };
+      return { athlete, average, score, first, second };
     })
-    .sort((left, right) => right.average - left.average);
+    .sort(
+      (left, right) =>
+        (right.score ?? -1) - (left.score ?? -1) || right.average - left.average,
+    );
 
   const eventWeeks = weeks.slice(0, 12);
   const event = Object.values(athletes)
