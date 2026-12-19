@@ -74,8 +74,12 @@ si intervals.icu no responde, `meta.unavailable: true` (detalle: `meta.available
 - Solo `Run` / `VirtualRun` / `TrailRun`. Upsert por `sourceKey=intervals:<id>`.
 - Alta nueva → notificación in-app + push (`type=intervals_activity`).
 - En updates no se pisa `type` (corrección del coach).
-- Si ya existe una actividad `source=strava` del mismo usuario a ±5 min, se omite
-  (`strava_duplicate`) para no contar doble.
+- Si ya existe una actividad `source=strava` del mismo usuario a ±5 min, intervals la
+  **reemplaza** (misma fila pasa a `source=intervals`, se conservan `type` y plan; sin
+  notificación). Así no se cuenta doble y el entrenamiento sale en el feed del club
+  (que no puede mostrar datos de Strava a otros atletas).
+- Al revés, la sync de Strava omite una actividad si ya hay una de intervals a ±5 min
+  (`intervals_duplicate`).
 - Borrados en intervals.icu **no** se propagan (no hay webhook en modo coach).
 - Errores se guardan en `lastSyncError` de la conexión.
 

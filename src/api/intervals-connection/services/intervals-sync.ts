@@ -217,9 +217,11 @@ const findConnectionByAthleteId = async (strapi: StrapiLike, athleteId: string) 
 
 /**
  * Garmin → Strava → FitClub and Garmin → intervals.icu → FitClub would count
- * the same run twice for athletes connected to both.
+ * the same run twice for athletes connected to both. Returns the Strava copy,
+ * which intervals then takes over (Strava is being retired, and the club feed
+ * cannot show Strava data to other athletes).
  */
-const hasStravaDuplicate = async (
+const findStravaDuplicate = async (
   strapi: StrapiLike,
   userId: number,
   performedAt: string,
@@ -237,7 +239,7 @@ const hasStravaDuplicate = async (
     limit: 1,
   } as any)) as any[];
 
-  return Boolean(rows[0]);
+  return rows[0] || null;
 };
 
 const upsertRunningFromIntervals = async (
@@ -264,14 +266,26 @@ const upsertRunningFromIntervals = async (
     limit: 1,
   } as any)) as any[];
 
-  const isCreate = !existing[0];
-
-  if (isCreate && (await hasStravaDuplicate(strapi, user.id, mapped.performedAt))) {
-    return { skipped: true, reason: "strava_duplicate" };
-  }
-
   // Keep a coach's manual corrections of type / planned_run on updates.
   const { type, ...updatable } = mapped;
+
+  if (!existing[0]) {
+    const stravaCopy = await findStravaDuplicate(strapi, user.id, mapped.performedAt);
+    if (stravaCopy) {
+      // Same run already came from Strava: it becomes the intervals run (no new notification).
+      const saved = await strapi.entityService.update(ACTIVITY_UID, stravaCopy.id, {
+        data: { ...updatable },
+      } as any);
+      return {
+        skipped: false,
+        upserted: "replaced_strava",
+        activityId: saved.id,
+        sourceKey: mapped.sourceKey,
+      };
+    }
+  }
+
+  const isCreate = !existing[0];
   const data: any = isCreate
     ? { ...mapped, user: connectUser(user) }
     : { ...updatable };

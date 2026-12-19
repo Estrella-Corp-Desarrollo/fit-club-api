@@ -111,6 +111,25 @@ const stravaFetch = async (accessToken: string, path: string) => {
 const fetchActivityDetail = async (accessToken: string, activityId: string | number) =>
   stravaFetch(accessToken, `/activities/${activityId}`);
 
+const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
+
+/** A run of this user from intervals.icu starting within 5 minutes. */
+const hasOtherSourceCopy = async (strapi: StrapiLike, userId: number, performedAt: string) => {
+  const startMs = new Date(performedAt).getTime();
+  const rows = (await strapi.entityService.findMany(ACTIVITY_UID, {
+    filters: {
+      user: { id: { $eq: userId } },
+      source: { $eq: "intervals" },
+      performedAt: {
+        $gte: new Date(startMs - DUPLICATE_WINDOW_MS).toISOString(),
+        $lte: new Date(startMs + DUPLICATE_WINDOW_MS).toISOString(),
+      },
+    },
+    limit: 1,
+  } as any)) as any[];
+  return Boolean(rows[0]);
+};
+
 const upsertRunningFromStrava = async (
   strapi: StrapiLike,
   connection: any,
@@ -145,6 +164,11 @@ const upsertRunningFromStrava = async (
   };
 
   const isCreate = !existing[0];
+
+  // The same run already came from intervals.icu (or intervals took over this Strava copy).
+  if (isCreate && (await hasOtherSourceCopy(strapi, user.id, mapped.performedAt))) {
+    return { skipped: true, reason: "intervals_duplicate" };
+  }
   const saved = isCreate
     ? await strapi.entityService.create(ACTIVITY_UID, { data } as any)
     : await strapi.entityService.update(ACTIVITY_UID, existing[0].id, { data } as any);
