@@ -49,6 +49,7 @@ const formatActivity = (item) => ({
   trainingLoad: item.trainingLoad ?? null,
   elevationGain: item.elevationGain ?? null,
   race: item.race === true,
+  qualityKm: item.qualityKm != null ? Number(item.qualityKm) : null,
   user: formatAthlete(item.user),
   plannedRun: item.planned_run
     ? {

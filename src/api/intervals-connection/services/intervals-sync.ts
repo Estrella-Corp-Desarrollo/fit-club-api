@@ -15,10 +15,13 @@ import {
   isStub,
   mapIntervalsActivityToRunning,
 } from "../../../utils/intervals-mapper";
+import { bestEfforts, estimateVdot, trainingPaces } from "../../../utils/intervals-insights";
+import { QUALITY_MARGIN_SEC, fastKm, parsePaceSec } from "../../../utils/run-quality";
 
 const CONNECTION_UID = "api::intervals-connection.intervals-connection";
 const ACCOUNT_UID = "api::intervals-account.intervals-account";
 const ACTIVITY_UID = "api::running-activity.running-activity";
+const PROFILE_UID = "api::running-profile.running-profile";
 
 /** Re-read this many days before lastSyncedAt to pick up edits. */
 const RESYNC_OVERLAP_DAYS = 3;
@@ -27,6 +30,12 @@ const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
 /** Pause between athletes so the cron does not burst the API. */
 const ATHLETE_DELAY_MS = 300;
 const FITNESS_CACHE_TTL_MS = 10 * 60 * 1000;
+/** Runs analysed for quality km per athlete and sync; the cron catches up on the rest. */
+const QUALITY_BATCH = 25;
+/** Only runs this recent get their quality km (the ranking looks at ~2 months). */
+const QUALITY_LOOKBACK_DAYS = 63;
+/** Best efforts window used to estimate the threshold pace when the profile has none. */
+const QUALITY_VDOT_DAYS = 84;
 
 type StrapiLike = {
   db?: { query: (uid: string) => { findOne: (params: any) => Promise<any> } };
@@ -297,6 +306,100 @@ const upsertRunningFromIntervals = async (
   };
 };
 
+/**
+ * Threshold pace (s/km) the quality cutoff starts from: the coach's threshold
+ * pace on the running profile, else Daniels' T pace from the athlete's best
+ * efforts of the last 84 days. Null when neither exists.
+ */
+const resolveThresholdSec = async (
+  strapi: StrapiLike,
+  credentials: Credentials | null,
+  connection: any,
+) => {
+  if (strapi.db) {
+    const profile = await strapi.db.query(PROFILE_UID).findOne({
+      where: { user: { id: connection.user.id } },
+      select: ["id", "thresholdPace"],
+    });
+    const fromProfile = parsePaceSec(profile?.thresholdPace);
+    if (fromProfile) return fromProfile;
+  }
+
+  const today = new Date();
+  const paceData = await getPaceCurve(
+    credentials,
+    connection.intervalsAthleteId,
+    toDateOnly(addDays(today, -(QUALITY_VDOT_DAYS - 1))),
+    toDateOnly(today),
+  );
+  const vdot = estimateVdot(bestEfforts(paceData.curve, paceData.activities));
+  return vdot ? Math.round(trainingPaces(vdot.value).threshold) : null;
+};
+
+const fetchTimeDistance = async (credentials: Credentials | null, intervalsActivityId: string) => {
+  const streams = (await intervalsFetch(credentials, `/activity/${intervalsActivityId}/streams`, {
+    types: "time,distance",
+  })) as any[];
+  const byType = Object.fromEntries(
+    (Array.isArray(streams) ? streams : []).map((stream) => [stream?.type, stream?.data || []]),
+  );
+  return { time: byType.time || [], distance: byType.distance || [] };
+};
+
+/**
+ * Stores, on the athlete's recent intervals runs not analysed yet, the km run
+ * faster than threshold + QUALITY_MARGIN_SEC (qualityKm) and the cutoff used
+ * (qualityPaceSec). At most QUALITY_BATCH runs per call, newest first.
+ * Never fails the sync: errors are logged and the runs retried next time.
+ */
+const analyzeQuality = async (strapi: StrapiLike, credentials: Credentials | null, connection: any) => {
+  const result = { analyzed: 0, pending: 0, skipped: null as string | null };
+  try {
+    const pending = (await strapi.entityService.findMany(ACTIVITY_UID, {
+      filters: {
+        user: { id: { $eq: connection.user.id } },
+        source: { $eq: "intervals" },
+        qualityPaceSec: { $null: true },
+        performedAt: { $gte: addDays(new Date(), -QUALITY_LOOKBACK_DAYS).toISOString() },
+      },
+      sort: { performedAt: "desc" },
+      fields: ["id", "externalId"],
+      limit: QUALITY_BATCH,
+    } as any)) as any[];
+    result.pending = pending.length;
+    if (!pending.length) return result;
+
+    const thresholdSec = await resolveThresholdSec(strapi, credentials, connection);
+    if (!thresholdSec) {
+      result.skipped = "no_threshold";
+      return result;
+    }
+    const cutoff = thresholdSec + QUALITY_MARGIN_SEC;
+
+    for (const activity of pending) {
+      if (!activity.externalId) continue;
+      let qualityKm = 0;
+      try {
+        const { time, distance } = await fetchTimeDistance(credentials, String(activity.externalId));
+        qualityKm = fastKm(time, distance, cutoff);
+      } catch (error: any) {
+        // Gone or without streams: store 0 so it is not asked for again.
+        if (error?.status !== 404 && error?.status !== 422) throw error;
+      }
+      await strapi.entityService.update(ACTIVITY_UID, activity.id, {
+        data: { qualityKm, qualityPaceSec: cutoff },
+      } as any);
+      result.analyzed += 1;
+    }
+  } catch (error: any) {
+    result.skipped = "error";
+    strapi.log.warn(
+      `[intervals] quality analysis failed for ${connection.intervalsAthleteId}: ${error?.message || error}`,
+    );
+  }
+  return result;
+};
+
 const syncConnection = async (strapi: StrapiLike, connection: any) => {
   const now = new Date();
   const syncFrom = new Date(connection.syncFrom || connection.connectedAt);
@@ -332,7 +435,8 @@ const syncConnection = async (strapi: StrapiLike, connection: any) => {
       data: { lastSyncedAt: now.toISOString(), lastSyncError: null },
     } as any);
 
-    return { ok: true, ...summary };
+    const quality = await analyzeQuality(strapi, credentials, connection);
+    return { ok: true, ...summary, quality };
   } catch (error: any) {
     const message = error?.message || String(error);
     await strapi.entityService.update(CONNECTION_UID, connection.id, {
@@ -564,6 +668,7 @@ export {
   getActivityDetailRaw,
   getEvents,
   getPaceCurve,
+  analyzeQuality,
   getLastIntervalsActivityByUser,
   findConnectionByUserId,
   findConnectionByAthleteId,

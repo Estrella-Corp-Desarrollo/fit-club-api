@@ -79,9 +79,45 @@ si intervals.icu no responde, `meta.unavailable: true` (detalle: `meta.available
 - Borrados en intervals.icu **no** se propagan (no hay webhook en modo coach).
 - Errores se guardan en `lastSyncError` de la conexión.
 
+## Km de calidad (pista detectada por ritmo)
+
+Para no depender de que el atleta use el modo pista del reloj, cada sync analiza
+hasta 25 carreras de intervals de los últimos 63 días que aún no tienen
+`qualityPaceSec` (las más nuevas primero; el cron se pone al día solo):
+
+- Corte = umbral del atleta + 15 s/km. Umbral: `thresholdPace` del perfil de carrera
+  (lo pone el coach); si no hay, el ritmo T de Daniels por su VDOT de 84 días. Sin
+  ninguno de los dos, no se analiza (se reintenta en el siguiente sync).
+- Lee `/activity/{id}/streams` (tiempo y distancia) y guarda en `qualityKm` los km
+  corridos a ese ritmo o más rápido en tramos de ≥ 150 m (velocidad promediada en
+  10 s, pausas de ≤ 8 s dentro de una serie no cortan). `qualityPaceSec` = corte usado.
+- Un fallo del análisis nunca falla el sync.
+
+Reparto de la semana (`src/utils/run-quality.ts` → `splitWeek`, igual que
+FitClubWeb `src/utils/weekPlan.js`), por día:
+
+1. Actividad tipo `pista` o con "pista"/"track" en el nombre (modo pista del reloj):
+   esa es pista, más los km de calidad de las otras actividades del día; el resto, trote.
+2. Tirada larga (tipo `tirada_larga`, o el día más largo que llegue al 70% de la
+   planeada): entera, aunque tenga final rápido.
+3. Si el día suma ≥ 1.5 km de calidad, esos km son pista y el resto trote.
+
+Las carreras no cuentan como pista: `race` de intervals, o en el ranking los días
+de una participación registrada (edición) o de la fecha de evento del perfil.
+
+## Ranking: sesiones y puntaje
+
+`GET /app/running-ranking` agrega en cada semana de `history`: `over` (% real vs
+plan sin tope), `longPlanned`/`longDone`, `trackPlanned` (días con pista en el
+plan)/`trackDone` y `score` (0–100: km 60%, tirada larga 20%, pista 20%; lo que no
+se planeó esa semana no pesa). Cada atleta trae `recent`: promedio de las últimas
+4 semanas terminadas con plan (`score`, `kmPercent`, `metWeeks` ≥ 90%,
+`overWeeks` > 110%, tiradas largas y pistas hechas/planeadas).
+
 ## Mapeo
 
 `distance`→`distanceKm` (m/1000), `moving_time`→`durationSec`, `average_heartrate`/
 `max_heartrate`→`avgHr`/`maxHr`, `average_cadence`→`avgCadence` (por pierna, igual que
 Strava), `icu_average_watts`→`avgWatts`, `icu_training_load`→`trainingLoad`,
 `total_elevation_gain`→`elevationGain`, `race`→`race`, `name`→`notes`, `type`→`trote`.
+`qualityKm`/`qualityPaceSec` los llena el análisis de calidad, no el mapeo.

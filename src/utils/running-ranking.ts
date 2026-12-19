@@ -3,6 +3,8 @@
  * Week/year derived Sunday–Saturday, aligned with scripts/import-sheets-running.mjs.
  */
 
+import { splitWeek, weekScore } from "./run-quality";
+
 const EVENT_PROFILES = {
   "5k": {
     peak: { elite: 35, avanzado: 28, principiante: 20 },
@@ -337,6 +339,8 @@ type PlanRow = {
   longRun: number;
   track: number;
   easyRuns: number;
+  /** Days with track planned that week. */
+  trackSessions?: number;
 };
 
 type RawRow = {
@@ -345,7 +349,20 @@ type RawRow = {
   year: number;
   type: string;
   km: number;
+  /** Local day of the run (YYYY-MM-DD). */
+  date?: string;
+  notes?: string | null;
+  qualityKm?: number | null;
+  race?: boolean;
+  completed?: boolean;
 };
+
+/** Weeks of history the "recent" summary (top mensual) averages. */
+const RECENT_WEEKS = 4;
+/** A week counts as met at this share of the planned km. */
+const MET_PERCENT = 90;
+/** Above this share of the planned km the athlete ran more than planned. */
+const OVER_PERCENT = 110;
 
 type AthleteInfo = {
   name: string;
@@ -472,11 +489,46 @@ export const buildRanking = ({
     planMap[key] = (planMap[key] || 0) + row.volume;
   });
 
+  const rowsByWeek: Record<string, RawRow[]> = {};
   validRawRows.forEach((row) => {
     if (!row.athlete || !row.week || !row.year) return;
     const key = makeKey(row.athlete, row.week, row.year);
     realMap[key] = (realMap[key] || 0) + row.km;
+    (rowsByWeek[key] = rowsByWeek[key] || []).push(row);
   });
+
+  const planDetail: Record<string, { longRun: number; trackSessions: number }> = {};
+  planRows.forEach((row) => {
+    if (!row.athlete || !row.week || !row.year) return;
+    const key = makeKey(row.athlete, row.week, row.year);
+    const detail = (planDetail[key] = planDetail[key] || { longRun: 0, trackSessions: 0 });
+    detail.longRun += Number(row.longRun) || 0;
+    detail.trackSessions += Number(row.trackSessions) || 0;
+  });
+
+  /** Sessions done in one athlete-week: long run and track days, from splitWeek. */
+  const getWeekSessions = (athlete: string, week: number, year: number) => {
+    const key = makeKey(athlete, week, year);
+    const detail = planDetail[key] || { longRun: 0, trackSessions: 0 };
+    const days = splitWeek(
+      (rowsByWeek[key] || []).map((row) => ({
+        date: row.date || "",
+        km: row.km,
+        type: row.type,
+        notes: row.notes,
+        qualityKm: row.qualityKm,
+        race: row.race,
+        completed: row.completed,
+      })),
+      detail.longRun,
+    );
+    return {
+      longPlanned: detail.longRun > 0,
+      longDone: days.some((day) => day.longKm > 0),
+      trackPlanned: detail.trackSessions,
+      trackDone: days.filter((day) => day.trackKm > 0).length,
+    };
+  };
 
   const weeks = unique(
     planRows
@@ -667,17 +719,52 @@ export const buildRanking = ({
     weeks.slice(0, 9).map((week) => {
       const planned = planMap[makeKey(athlete, week.week, week.year)] || 0;
       const real = realMap[makeKey(athlete, week.week, week.year)] || 0;
+      const percent = planned > 0 ? capPercent((real / planned) * 100) : 0;
+      const sessions = getWeekSessions(athlete, week.week, week.year);
 
       return {
         label: `S${week.week}`,
         month: week.month,
-        percent: planned > 0 ? capPercent((real / planned) * 100) : 0,
+        percent,
+        /** Real vs planned without the 100% cap (to flag running more than planned). */
+        over: planned > 0 ? Math.round((real / planned) * 100) : 0,
         planned,
         real,
+        ...sessions,
+        score: planned > 0 ? weekScore({ kmPercent: percent, ...sessions }) : null,
         week: week.week,
         year: week.year,
       };
     });
+
+  const today = weekInfoFromDate(new Date());
+  const isFinished = (week: { week: number; year: number }) =>
+    !today || week.year < today.year || (week.year === today.year && week.week < today.week);
+
+  /**
+   * Last RECENT_WEEKS finished weeks with a plan: average score and km, weeks
+   * met (≥ 90%), weeks over plan (> 110%), long runs and track sessions done.
+   */
+  const getRecentSummary = (history: ReturnType<typeof getAthleteHistory>) => {
+    const recent = history.filter((week) => week.planned > 0 && isFinished(week)).slice(0, RECENT_WEEKS);
+    if (!recent.length) return null;
+    const average = (values: number[]) =>
+      Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
+    return {
+      weeks: recent.length,
+      score: average(recent.map((week) => week.score ?? 0)),
+      kmPercent: average(recent.map((week) => week.percent)),
+      metWeeks: recent.filter((week) => week.percent >= MET_PERCENT).length,
+      overWeeks: recent.filter((week) => week.over > OVER_PERCENT).length,
+      longPlanned: recent.filter((week) => week.longPlanned).length,
+      longDone: recent.filter((week) => week.longPlanned && week.longDone).length,
+      trackPlanned: recent.reduce((sum, week) => sum + week.trackPlanned, 0),
+      trackDone: recent.reduce(
+        (sum, week) => sum + Math.min(week.trackDone, week.trackPlanned),
+        0,
+      ),
+    };
+  };
 
   const getCurrentPlan = (athlete: string, athleteInfo: AthleteInfo) => {
     const rows = planRows.filter(
@@ -708,9 +795,12 @@ export const buildRanking = ({
     athletes: athleteNames.map((name) => {
       const athleteInfo = athletes[normalizeName(name)] || { name };
 
+      const history = getAthleteHistory(name);
+
       return {
         currentPlan: getCurrentPlan(name, athleteInfo),
-        history: getAthleteHistory(name),
+        history,
+        recent: getRecentSummary(history),
         name,
         userId: athleteInfo.userId ?? null,
         ...athleteInfo,
@@ -802,6 +892,7 @@ export const aggregatePlanRows = (
       track: number;
       easyRuns: number;
       other: number;
+      trackDays: Set<string>;
     }
   >();
 
@@ -839,13 +930,17 @@ export const aggregatePlanRows = (
         track: 0,
         easyRuns: 0,
         other: 0,
+        trackDays: new Set<string>(),
       });
     }
 
     const bucket = byWeek.get(key)!;
     const type = String(run.type || "").toLowerCase();
     if (type === "tirada_larga") bucket.longRun += km;
-    else if (type === "pista") bucket.track += km;
+    else if (type === "pista") {
+      bucket.track += km;
+      bucket.trackDays.add(String(run.scheduledDate || "").slice(0, 10) || `${key}|${bucket.trackDays.size}`);
+    }
     else if (type === "trote") bucket.easyRuns += km;
     else bucket.other += km;
   }
@@ -859,7 +954,16 @@ export const aggregatePlanRows = (
     track: roundOne(row.track),
     easyRuns: roundOne(row.easyRuns),
     volume: roundOne(row.longRun + row.track + row.easyRuns + row.other),
+    trackSessions: row.trackDays.size,
   }));
+};
+
+/** Day of the run where it was run: intervals' local start, else the UTC date. */
+const activityLocalDate = (activity: { performedAt?: string; rawPayload?: any }) => {
+  const local = String(activity.rawPayload?.start_date_local || "");
+  return /^\d{4}-\d{2}-\d{2}/.test(local)
+    ? local.slice(0, 10)
+    : String(activity.performedAt || "").slice(0, 10);
 };
 
 export const aggregateRawRows = (
@@ -867,10 +971,17 @@ export const aggregateRawRows = (
     performedAt?: string;
     type?: string;
     distanceKm?: number | string;
+    notes?: string | null;
+    qualityKm?: number | string | null;
+    race?: boolean;
+    completed?: boolean;
+    rawPayload?: any;
     user?: { id?: number };
     userId?: number;
   }>,
   nameByUserId: Map<number, string>,
+  /** Days each athlete raced (participations, profile event date): no track on those days. */
+  raceDatesByUserId: Map<number, Set<string>> = new Map(),
 ): RawRow[] => {
   const rows: RawRow[] = [];
 
@@ -880,7 +991,8 @@ export const aggregateRawRows = (
     const athlete = nameByUserId.get(userId);
     if (!athlete) continue;
 
-    const info = weekInfoFromDate(activity.performedAt);
+    const date = activityLocalDate(activity);
+    const info = weekInfoFromDate(date);
     if (!info) continue;
 
     const km = Number(activity.distanceKm) || 0;
@@ -892,6 +1004,11 @@ export const aggregateRawRows = (
       year: info.year,
       type: activity.type || "",
       km,
+      date,
+      notes: activity.notes ?? null,
+      qualityKm: activity.qualityKm != null ? Number(activity.qualityKm) : null,
+      race: activity.race === true || Boolean(raceDatesByUserId.get(userId)?.has(date)),
+      completed: activity.completed !== false,
     });
   }
 

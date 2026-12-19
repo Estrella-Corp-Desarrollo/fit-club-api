@@ -28,6 +28,7 @@ import {
 const UID = "api::running-profile.running-profile";
 const PLANNED_RUN_UID = "api::planned-run.planned-run";
 const ACTIVITY_UID = "api::running-activity.running-activity";
+const PARTICIPATION_UID = "api::participacion.participacion";
 
 const profilePopulate: any = {
   user: {
@@ -191,7 +192,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       });
     }
 
-    const [plannedRuns, activities] = await Promise.all([
+    const [plannedRuns, activities, participations] = await Promise.all([
       strapi.db.query(PLANNED_RUN_UID).findMany({
         where: { user: { id: { $in: memberIds } } },
         populate: { user: true },
@@ -200,10 +201,27 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
         where: { user: { id: { $in: memberIds } } },
         populate: { user: true },
       }),
+      strapi.db.query(PARTICIPATION_UID).findMany({
+        where: { athlete: { id: { $in: memberIds } } },
+        populate: { athlete: true, edition: true },
+      }),
     ]);
 
+    // Race days are not track days, even when the race was run fast.
+    const raceDatesByUserId = new Map<number, Set<string>>();
+    const addRaceDate = (userId: number | undefined, date: unknown) => {
+      const day = String(date || "").slice(0, 10);
+      if (!userId || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+      if (!raceDatesByUserId.has(userId)) raceDatesByUserId.set(userId, new Set());
+      raceDatesByUserId.get(userId)!.add(day);
+    };
+    for (const participation of participations) {
+      addRaceDate(participation.athlete?.id, participation.edition?.fecha);
+    }
+    for (const member of roster) addRaceDate(member.id, member.running_profile?.eventDate);
+
     const planRows = aggregatePlanRows(plannedRuns, nameByUserId);
-    const rawRows = aggregateRawRows(activities, nameByUserId);
+    const rawRows = aggregateRawRows(activities, nameByUserId, raceDatesByUserId);
 
     return ctx.send({
       data: buildRanking({ athletes, planRows, rawRows }),
