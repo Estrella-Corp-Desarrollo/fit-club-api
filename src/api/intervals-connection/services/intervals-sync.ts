@@ -16,7 +16,7 @@ import {
   mapIntervalsActivityToRunning,
 } from "../../../utils/intervals-mapper";
 import { bestEfforts, estimateVdot, trainingPaces } from "../../../utils/intervals-insights";
-import { QUALITY_MARGIN_SEC, fastKm, parsePaceSec } from "../../../utils/run-quality";
+import { QUALITY_MARGIN_SEC, fastStretches, parsePaceSec } from "../../../utils/run-quality";
 
 const CONNECTION_UID = "api::intervals-connection.intervals-connection";
 const ACCOUNT_UID = "api::intervals-account.intervals-account";
@@ -373,7 +373,11 @@ const analyzeQuality = async (strapi: StrapiLike, credentials: Credentials | nul
       filters: {
         user: { id: { $eq: connection.user.id } },
         source: { $eq: "intervals" },
-        qualityPaceSec: { $null: true },
+        // Not analysed yet, or analysed before the reps' time was kept.
+        $or: [
+          { qualityPaceSec: { $null: true } },
+          { qualityKm: { $gt: 0 }, qualityTimeSec: { $null: true } },
+        ],
         performedAt: { $gte: addDays(new Date(), -QUALITY_LOOKBACK_DAYS).toISOString() },
       },
       sort: { performedAt: "desc" },
@@ -393,15 +397,18 @@ const analyzeQuality = async (strapi: StrapiLike, credentials: Credentials | nul
     for (const activity of pending) {
       if (!activity.externalId) continue;
       let qualityKm = 0;
+      let qualityTimeSec = 0;
       try {
         const { time, distance } = await fetchTimeDistance(credentials, String(activity.externalId));
-        qualityKm = fastKm(time, distance, cutoff);
+        const fast = fastStretches(time, distance, cutoff);
+        qualityKm = fast.km;
+        qualityTimeSec = fast.seconds;
       } catch (error: any) {
         // Gone or without streams: store 0 so it is not asked for again.
         if (error?.status !== 404 && error?.status !== 422) throw error;
       }
       await strapi.entityService.update(ACTIVITY_UID, activity.id, {
-        data: { qualityKm, qualityPaceSec: cutoff },
+        data: { qualityKm, qualityPaceSec: cutoff, qualityTimeSec },
       } as any);
       result.analyzed += 1;
     }

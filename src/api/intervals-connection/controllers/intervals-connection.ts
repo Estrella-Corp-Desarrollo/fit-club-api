@@ -15,6 +15,7 @@ import {
   respondAccessError,
 } from "../../../utils/running-app";
 import { normalizeIntervalsAthleteId } from "../../../utils/intervals-config";
+import { buildAttention, sundayOfDate } from "../../../utils/coach-attention";
 import { fullName, suggestUser } from "../../../utils/intervals-match";
 import {
   bestEfforts,
@@ -49,6 +50,10 @@ const MAX_EVENTS_DAYS = 120;
 const DAY_MS = 86400000;
 
 const ACTIVITY_UID = "api::running-activity.running-activity";
+const PLANNED_RUN_UID = "api::planned-run.planned-run";
+const PROFILE_UID = "api::running-profile.running-profile";
+/** Runs read for "Atención": last week and this one, plus a day of margin for time zones. */
+const ATTENTION_PAST_DAYS = 15;
 
 const dateOnly = (value: Date) => value.toISOString().slice(0, 10);
 
@@ -500,6 +505,193 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     }
 
     return ctx.send({ data, meta: { oldest, newest } });
+  },
+
+  /**
+   * GET /app/coach/attention?date=YYYY-MM-DD&refresh=1 — coach: per athlete,
+   * what needs a look (inactivity, volume vs plan, missed key sessions, easy
+   * days too fast, reps vs target pace, intervals.icu form / HRV alerts).
+   * date is the coach's local today; refresh=1 first syncs the club's
+   * intervals.icu athletes, so the coach gets the latest with one button.
+   */
+  async appCoachAttention(ctx) {
+    const guard = await requireCoachClub(strapi, ctx);
+    if (guard.denied) return guard.response;
+
+    const today = isValidDateOnly(ctx.query?.date)
+      ? String(ctx.query.date)
+      : dateOnly(new Date());
+    const refresh = ["1", "true"].includes(
+      String(ctx.query?.refresh || "").toLowerCase(),
+    );
+
+    const members = (await strapi.db.query(USER_UID).findMany({
+      where: { club: { id: guard.clubId } },
+      select: ["id", "name", "lastname", "username"],
+      populate: { avatar: { select: ["url", "formats"] } },
+      orderBy: { name: "asc" },
+    })) as any[];
+    const memberIds = members.map((member) => member.id);
+    if (!memberIds.length) {
+      return ctx.send({
+        data: [],
+        meta: { today, athletes: 0, withAlerts: 0, high: 0, medium: 0 },
+      });
+    }
+
+    const connections = new Map<number, any>();
+    for (const member of members) {
+      const connection = await findConnectionByUserId(strapi as any, member.id);
+      if (connection && connection.active !== false)
+        connections.set(member.id, connection);
+    }
+
+    const sync = refresh ? { athletes: 0, failed: 0, created: 0 } : null;
+    if (sync) {
+      for (const connection of connections.values()) {
+        const result: any = await syncConnection(strapi as any, connection);
+        sync.athletes += 1;
+        if (!result?.ok) sync.failed += 1;
+        sync.created += result?.created || 0;
+      }
+    }
+
+    const fromMs =
+      Date.parse(`${today}T00:00:00Z`) - ATTENTION_PAST_DAYS * DAY_MS;
+    const weekEnd = dateOnly(
+      new Date(Date.parse(`${sundayOfDate(today)}T00:00:00Z`) + 6 * DAY_MS),
+    );
+    const [activities, plannedRuns, profiles] = await Promise.all([
+      strapi.db.query(ACTIVITY_UID).findMany({
+        where: {
+          user: { id: { $in: memberIds } },
+          performedAt: {
+            $gte: new Date(fromMs).toISOString(),
+            $lte: new Date(
+              Date.parse(`${today}T23:59:59Z`) + DAY_MS,
+            ).toISOString(),
+          },
+        },
+        select: [
+          "performedAt",
+          "distanceKm",
+          "durationSec",
+          "type",
+          "notes",
+          "qualityKm",
+          "qualityTimeSec",
+          "qualityPaceSec",
+          "race",
+          "completed",
+          "rawPayload",
+        ],
+        populate: { user: { select: ["id"] } },
+        limit: 5000,
+      }),
+      strapi.db.query(PLANNED_RUN_UID).findMany({
+        where: {
+          user: { id: { $in: memberIds } },
+          scheduledDate: { $gte: dateOnly(new Date(fromMs)), $lte: weekEnd },
+        },
+        select: ["scheduledDate", "type", "distanceKm", "targetPace"],
+        populate: { user: { select: ["id"] } },
+        limit: 5000,
+      }),
+      strapi.db.query(PROFILE_UID).findMany({
+        where: { user: { id: { $in: memberIds } } },
+        select: ["thresholdPace"],
+        populate: { user: { select: ["id"] } },
+      }),
+    ]);
+
+    // Form / HRV / resting HR from intervals.icu, live (connected athletes only).
+    const fitnessByUser = new Map<number, any>();
+    const oldest = dateOnly(
+      new Date(Date.parse(`${today}T00:00:00Z`) - COACH_FITNESS_DAYS * DAY_MS),
+    );
+    for (const [userId, connection] of connections) {
+      try {
+        const credentials = await credentialsForConnection(
+          strapi as any,
+          connection,
+        );
+        const summary: any = summarizeFitness(
+          await getFitness(
+            credentials,
+            connection.intervalsAthleteId,
+            oldest,
+            today,
+          ),
+        );
+        fitnessByUser.set(userId, {
+          band: summary.band,
+          form: summary.latest?.form ?? null,
+          alerts: summary.alerts,
+        });
+      } catch (error: any) {
+        strapi.log.warn(
+          `[intervals] attention fitness ${connection.intervalsAthleteId}: ${error?.message || error}`,
+        );
+      }
+    }
+
+    const thresholdByUser = new Map<number, string | null>(
+      (profiles as any[]).map((profile) => [
+        profile.user?.id,
+        profile.thresholdPace || null,
+      ]),
+    );
+    const localDate = (activity: any) => {
+      const local = String(activity.rawPayload?.start_date_local || "");
+      return /^\d{4}-\d{2}-\d{2}/.test(local)
+        ? local.slice(0, 10)
+        : new Date(activity.performedAt).toISOString().slice(0, 10);
+    };
+
+    const result = buildAttention({
+      today,
+      members: members.map((member) => ({
+        id: member.id,
+        name: fullName(member) || member.username || "Atleta",
+        avatarUrl:
+          member.avatar?.formats?.thumbnail?.url || member.avatar?.url || null,
+        thresholdPace: thresholdByUser.get(member.id) || null,
+      })),
+      activities: (activities as any[])
+        .filter((activity) => activity.user?.id)
+        .map((activity) => ({
+          userId: activity.user.id,
+          date: localDate(activity),
+          km: Number(activity.distanceKm) || 0,
+          durationSec: activity.durationSec,
+          type: activity.type,
+          notes: activity.notes,
+          qualityKm:
+            activity.qualityKm != null ? Number(activity.qualityKm) : null,
+          qualityTimeSec: activity.qualityTimeSec,
+          qualityPaceSec: activity.qualityPaceSec,
+          race: Boolean(activity.race),
+          completed: activity.completed !== false,
+        })),
+      plannedRuns: (plannedRuns as any[])
+        .filter((run) => run.user?.id && run.scheduledDate)
+        .map((run) => ({
+          userId: run.user.id,
+          date: String(run.scheduledDate).slice(0, 10),
+          type: run.type,
+          km: Number(run.distanceKm) || 0,
+          targetPace: run.targetPace,
+        })),
+      fitnessByUser,
+    });
+
+    return ctx.send({
+      data: result.athletes.map((athlete) => ({
+        ...athlete,
+        intervalsConnected: connections.has(athlete.user.id),
+      })),
+      meta: { ...result.summary, sync },
+    });
   },
 
   /**
