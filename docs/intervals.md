@@ -59,6 +59,7 @@ Developer Settings de esa cuenta).
 | `GET` | `/app/intervals/fitness?userId=&oldest=&newest=` | CTL/ATL/forma + wellness diario, en vivo (caché 10 min, máx 365 días). Propio o coach del club activo |
 | `GET` | `/app/intervals/summary?userId=&weeks=12` | Km, tiempo, carga y carreras por semana (domingo–sábado) desde `running-activity` (todas las fuentes); no llama a intervals.icu. Máx 52 semanas |
 | `GET` | `/app/intervals/coach/fitness` | Coach: por miembro del club activo, forma/CTL/ATL/rampa/HRV/FC reposo de hoy, banda (`transition`/`fresh`/`grey`/`optimal`/`high_risk`) y alertas (`ramp_rate`, `high_fatigue`, `resting_hr_high`, `hrv_low`) contra su línea base de 28 días |
+| `GET` | `/app/coach/attention?date=&refresh=1` | Coach: "Atención" por atleta del club activo (ver abajo). `date` = hoy del coach (YYYY-MM-DD); `refresh=1` sincroniza antes a los atletas del club con intervals.icu |
 | `GET` | `/app/intervals/activities/:id/detail` | `:id` = running-activity. En vivo: tiempo en zonas de FC (bpm) y de ritmo, vueltas/series. Caché 30 min |
 | `GET` | `/app/intervals/events?userId=&oldest=&newest=` | Calendario del atleta en intervals.icu (planeados, carreras, notas), solo lectura. Default −7…+28 días, máx 120 |
 | `GET` | `/app/intervals/best-efforts?userId=&days=84` | Mejor tiempo por distancia (1 km, 5K, 10K, medio, maratón) en los últimos N días (28–365, default 84) con la actividad de origen, VDOT de Daniels (solo esfuerzos de 5K o más), ritmos de referencia E/T/I/R y FC máx/umbral/reposo de intervals.icu. Solo informativo: no guarda nada |
@@ -94,7 +95,10 @@ hasta 25 carreras de intervals de los últimos 63 días que aún no tienen
   ninguno de los dos, no se analiza (se reintenta en el siguiente sync).
 - Lee `/activity/{id}/streams` (tiempo y distancia) y guarda en `qualityKm` los km
   corridos a ese ritmo o más rápido en tramos de ≥ 150 m (velocidad promediada en
-  10 s, pausas de ≤ 8 s dentro de una serie no cortan). `qualityPaceSec` = corte usado.
+  10 s, pausas de ≤ 8 s dentro de una serie no cortan). `qualityPaceSec` = corte usado;
+  `qualityTimeSec` = segundos en esos tramos (`qualityTimeSec / qualityKm` = ritmo de
+  las series). Las carreras analizadas antes de existir `qualityTimeSec` (con
+  `qualityKm > 0`) se vuelven a analizar solas.
 - Un fallo del análisis nunca falla el sync.
 
 Reparto de la semana (`src/utils/run-quality.ts` → `splitWeek`, igual que
@@ -108,6 +112,32 @@ FitClubWeb `src/utils/weekPlan.js`), por día:
 
 Las carreras no cuentan como pista: `race` de intervals, o en el ranking los días
 de una participación registrada (edición) o de la fecha de evento del perfil.
+
+## Atención del coach
+
+`GET /app/coach/attention` (solo coach, sin cron: la UI lo pide con un botón). Por
+atleta del club activo devuelve `alerts` (`level` high/medium/low, `code`, `message`)
+y `highlights` (lo que salió bien, para dar kudos), más `week`/`lastWeek` (km hechos
+vs planeados), `lastRunDate`, `daysSinceRun`, `thresholdPaceSec`, `easyPaceSec` y
+`form` (banda de intervals.icu). Ordenado por gravedad. Reglas
+(`src/utils/coach-attention.ts`):
+
+- `inactive`: con plan esta semana o la pasada, ≥ 4 días sin correr (medium), ≥ 7 (high).
+- `over_plan`: esta semana (a la fecha) o la pasada > 110% de los km del plan; > 130% high.
+- `missed_track` / `missed_long`: pista o tirada larga planeada en los últimos 7 días
+  (hoy no cuenta) sin pista / larga hecha ese día ±1.
+- `easy_too_fast`: trotes (4–18 km, sin pista ni larga) de los últimos 7 días más rápidos
+  que su ritmo suave − 5 s. Ritmo suave = umbral × 0.88/0.70 (Daniels: E al 70% y T al
+  88% de vVO2max); umbral del perfil o, si no, el que usó el análisis de calidad.
+- `series_slow` / `series_fast`: pista planeada con `targetPace` ("3:50" o "3:45-3:55")
+  vs ritmo de las series (`qualityTimeSec / qualityKm` del día ±1): > máx + 5 s lento
+  (medium), < mín − 8 s rápido (low); dentro, highlight `series_on_target`.
+- De intervals.icu en vivo: `high_fatigue` (high), `ramp_rate`, `hrv_low`,
+  `resting_hr_high` (medium), igual que `/app/intervals/coach/fitness`.
+- Highlight `week_met`: la semana pasada ≥ 90% del plan sin pasar de 110%.
+
+Con `refresh=1` tarda unos segundos por atleta (la primera vez más, por el análisis
+de calidad de las carreras pendientes); `meta.sync` dice cuántos se sincronizaron.
 
 ## Ranking: sesiones y puntaje
 

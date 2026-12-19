@@ -37,10 +37,21 @@ export const fastKm = (
   time: number[],
   distance: number[],
   cutoffSecPerKm: number,
+  options: { window?: number; gap?: number; minMeters?: number } = {},
+) => fastStretches(time, distance, cutoffSecPerKm, options).km;
+
+/**
+ * Same as fastKm, plus the seconds spent in those stretches: seconds / km is
+ * the athlete's pace on the reps, to compare with the pace the coach asked for.
+ */
+export const fastStretches = (
+  time: number[],
+  distance: number[],
+  cutoffSecPerKm: number,
   { window = 10, gap = 8, minMeters = 150 } = {},
 ) => {
   const n = Math.min(time?.length || 0, distance?.length || 0);
-  if (n < 2 || !(cutoffSecPerKm > 0)) return 0;
+  if (n < 2 || !(cutoffSecPerKm > 0)) return { km: 0, seconds: 0 };
 
   const cutoffSpeed = 1000 / cutoffSecPerKm;
   const half = Math.floor(window / 2);
@@ -54,12 +65,16 @@ export const fastKm = (
   }
 
   let total = 0;
+  let seconds = 0;
   let start = -1;
   let last = -1;
   const close = () => {
     if (start < 0) return;
     const meters = Number(distance[last]) - Number(distance[start]);
-    if (meters >= minMeters) total += meters;
+    if (meters >= minMeters) {
+      total += meters;
+      seconds += Number(time[last]) - Number(time[start]);
+    }
   };
   for (let i = 0; i < n; i += 1) {
     if (!fast[i]) continue;
@@ -73,7 +88,7 @@ export const fastKm = (
   }
   close();
 
-  return Math.round(total / 10) / 100;
+  return { km: Math.round(total / 10) / 100, seconds: Math.round(seconds) };
 };
 
 export type SplitActivity = {

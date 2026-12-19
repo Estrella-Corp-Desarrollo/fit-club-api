@@ -97,6 +97,10 @@
       "type": "integer",
       "min": 0
     },
+    "qualityTimeSec": {
+      "type": "integer",
+      "min": 0
+    },
     "race": {
       "type": "boolean",
       "default": false

@@ -83,6 +83,7 @@ const COACH_CLUB_ACTIONS = [
   'api::intervals-connection.intervals-connection.appCoachLink',
   'api::intervals-connection.intervals-connection.appCoachUnlink',
   'api::intervals-connection.intervals-connection.appCoachFitness',
+  'api::intervals-connection.intervals-connection.appCoachAttention',
   'api::user.user.appGetClubs',
   'api::user.user.appSetActiveClub',
   'api::user.user.appAddClub',

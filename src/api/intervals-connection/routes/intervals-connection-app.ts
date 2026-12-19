@@ -56,6 +56,12 @@ export default {
     },
     {
       method: "GET",
+      path: "/app/coach/attention",
+      handler: "intervals-connection.appCoachAttention",
+      config: { policies: [], middlewares: [] },
+    },
+    {
+      method: "GET",
       path: "/app/intervals/coach/fitness",
       handler: "intervals-connection.appCoachFitness",
       config: { policies: [], middlewares: [] },
