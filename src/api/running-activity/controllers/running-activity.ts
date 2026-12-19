@@ -19,10 +19,12 @@ import {
   ACTIVITY_SOURCES,
   toPositiveInteger,
 } from "../../../utils/running-app";
-import { buildClubFeed } from "../../../utils/club-feed";
+import { buildClubFeed, buildGoalEntries } from "../../../utils/club-feed";
+import { emptyKudos, loadKudos } from "../../../utils/kudos";
 
 const UID = "api::running-activity.running-activity";
 const PLANNED_UID = "api::planned-run.planned-run";
+const GOAL_UID = "api::goal.goal";
 /** Longest range the club feed returns, in days. */
 const FEED_MAX_DAYS = 31;
 /** Runs read per feed request (a club week is far below this). */
@@ -274,8 +276,40 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       limit: FEED_LIMIT,
     } as any)) as any[];
 
+    const goals = (await strapi.entityService.findMany(GOAL_UID, {
+      filters: {
+        user: { club: { id: { $eq: clubId } } },
+        validated: { $eq: true },
+        validatedAt: {
+          $gte: `${from}T00:00:00.000Z`,
+          $lte: `${to}T23:59:59.999Z`,
+        },
+      },
+      fields: ["id", "name", "validated", "validatedAt"],
+      populate: {
+        user: {
+          fields: ["id", "name", "lastname", "username"],
+          populate: { avatar: { fields: ["url", "formats"] } },
+        },
+      },
+      limit: FEED_LIMIT,
+    } as any)) as any[];
+
     const feed = buildClubFeed(items, { from, to });
-    return ctx.send({ data: feed.entries, meta: { from, to, ...feed.summary } });
+    const goalEntries = buildGoalEntries(goals, { from, to });
+    const entries = [...feed.entries, ...goalEntries].sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) || String(b.startTime).localeCompare(String(a.startTime)),
+    );
+    const kudos = await loadKudos(strapi, clubId, actor.id, entries);
+
+    return ctx.send({
+      data: entries.map((entry) => ({
+        ...entry,
+        kudos: kudos.get(`${entry.targetType}|${entry.targetKey}`) || emptyKudos(),
+      })),
+      meta: { from, to, ...feed.summary, goals: goalEntries.length },
+    });
   },
 
   async appList(ctx) {

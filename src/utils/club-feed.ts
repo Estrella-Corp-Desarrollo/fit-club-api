@@ -13,7 +13,7 @@ const TRACK_NAME = /pista|track/i;
 /** Without a plan to compare to, a run this long counts as a long run. */
 const LONG_RUN_KM = 18;
 
-export type FeedKind = "carrera" | "pista" | "larga" | "trote";
+export type FeedKind = "carrera" | "pista" | "larga" | "trote" | "meta";
 
 type FeedActivity = {
   id: number;
@@ -110,6 +110,8 @@ export const buildClubFeed = (
 
     return {
       id: key,
+      targetType: "training" as const,
+      targetKey: key,
       date: localStart(sorted[0]).slice(0, 10),
       startTime: localStart(sorted[0]).slice(11, 16) || null,
       athlete: { id: user.id, name: displayName(user), avatarUrl: avatarUrl(user) },
@@ -141,3 +143,38 @@ export const buildClubFeed = (
     },
   };
 };
+
+type FeedGoal = {
+  id: number;
+  name?: string | null;
+  validated?: boolean | null;
+  validatedAt?: string | null;
+  user?: FeedActivity["user"];
+};
+
+/**
+ * Goals the coach approved between from and to (by approval day), as feed
+ * entries. Only the goal's name is shown, never its description.
+ */
+export const buildGoalEntries = (goals: FeedGoal[], { from, to }: { from: string; to: string }) =>
+  goals
+    .filter((goal) => goal?.validated && goal.validatedAt && goal.user?.id)
+    .map((goal) => {
+      const date = String(goal.validatedAt).slice(0, 10);
+      return {
+        id: `goal|${goal.id}`,
+        targetType: "goal" as const,
+        targetKey: String(goal.id),
+        date,
+        startTime: String(goal.validatedAt).slice(11, 16) || null,
+        athlete: {
+          id: goal.user!.id,
+          name: displayName(goal.user),
+          avatarUrl: avatarUrl(goal.user),
+        },
+        kind: "meta" as FeedKind,
+        title: goal.name || "Meta",
+      };
+    })
+    .filter((entry) => entry.date >= from && entry.date <= to);
+
