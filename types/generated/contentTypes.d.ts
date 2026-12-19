@@ -1069,6 +1069,20 @@ export interface ApiRunningActivityRunningActivity
       'api::planned-run.planned-run'
     >;
     publishedAt: Schema.Attribute.DateTime;
+    qualityKm: Schema.Attribute.Decimal &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      >;
+    qualityPaceSec: Schema.Attribute.Integer &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      >;
     race: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     rawPayload: Schema.Attribute.JSON;
     source: Schema.Attribute.Enumeration<

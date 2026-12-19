@@ -89,6 +89,14 @@
       "type": "integer",
       "min": 0
     },
+    "qualityKm": {
+      "type": "decimal",
+      "min": 0
+    },
+    "qualityPaceSec": {
+      "type": "integer",
+      "min": 0
+    },
     "race": {
       "type": "boolean",
       "default": false
