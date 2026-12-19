@@ -66,6 +66,7 @@ const pickRawPayload = (activity: Record<string, unknown>) => {
     "icu_training_load",
     "icu_intensity",
     "trimp",
+    "calories",
     "race",
     "trainer",
     "device_name",
