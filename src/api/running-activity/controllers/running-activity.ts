@@ -19,7 +19,7 @@ import {
   ACTIVITY_SOURCES,
   toPositiveInteger,
 } from "../../../utils/running-app";
-import { buildClubFeed, buildGoalEntries } from "../../../utils/club-feed";
+import { buildClubFeed, buildGoalEntries, weekStartOf } from "../../../utils/club-feed";
 import { emptyKudos, loadKudos } from "../../../utils/kudos";
 
 const UID = "api::running-activity.running-activity";
@@ -260,6 +260,8 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
         "distanceKm",
         "durationSec",
         "elevationGain",
+        "avgCadence",
+        "trainingLoad",
         "notes",
         "race",
         "completed",
@@ -295,7 +297,25 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       limit: FEED_LIMIT,
     } as any)) as any[];
 
-    const feed = buildClubFeed(items, { from, to });
+    // Plans of the weeks shown, for "42 de 60 km" on each training.
+    const plannedRuns = (await strapi.db.query(PLANNED_UID).findMany({
+      where: {
+        user: { club: { id: clubId } },
+        scheduledDate: { $gte: weekStartOf(from), $lte: to },
+      },
+      select: ["scheduledDate", "distanceKm"],
+      populate: { user: { select: ["id"] } },
+      limit: 5000,
+    })) as any[];
+    const plannedKm = new Map<string, number>();
+    for (const run of plannedRuns) {
+      const km = Number(run.distanceKm) || 0;
+      if (!run.user?.id || km <= 0 || !run.scheduledDate) continue;
+      const key = `${run.user.id}|${weekStartOf(String(run.scheduledDate).slice(0, 10))}`;
+      plannedKm.set(key, (plannedKm.get(key) || 0) + km);
+    }
+
+    const feed = buildClubFeed(items, { from, to, plannedKm });
     const goalEntries = buildGoalEntries(goals, { from, to });
     const entries = [...feed.entries, ...goalEntries].sort(
       (a, b) =>
