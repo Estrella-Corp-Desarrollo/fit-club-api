@@ -2,6 +2,12 @@ export default {
   routes: [
     {
       method: "GET",
+      path: "/app/running-activities/club-feed",
+      handler: "running-activity.appClubFeed",
+      config: { policies: [] },
+    },
+    {
+      method: "GET",
       path: "/app/running-activities",
       handler: "running-activity.appList",
       config: { policies: [], middlewares: [] },

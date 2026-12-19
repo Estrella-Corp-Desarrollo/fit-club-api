@@ -58,6 +58,7 @@ const AUTHENTICATED_RUNNING_ACTIONS = [
   'api::training-block.training-block.appUpdate',
   'api::training-block.training-block.appDelete',
   'api::running-activity.running-activity.appList',
+  'api::running-activity.running-activity.appClubFeed',
   'api::running-activity.running-activity.appCreate',
   'api::running-activity.running-activity.appUpdate',
   'api::running-activity.running-activity.appDelete',

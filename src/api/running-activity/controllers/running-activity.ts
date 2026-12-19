@@ -19,9 +19,24 @@ import {
   ACTIVITY_SOURCES,
   toPositiveInteger,
 } from "../../../utils/running-app";
+import { buildClubFeed } from "../../../utils/club-feed";
 
 const UID = "api::running-activity.running-activity";
 const PLANNED_UID = "api::planned-run.planned-run";
+/** Longest range the club feed returns, in days. */
+const FEED_MAX_DAYS = 31;
+/** Runs read per feed request (a club week is far below this). */
+const FEED_LIMIT = 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const dateOnly = (value: Date) => value.toISOString().slice(0, 10);
+
+/** Sunday–Saturday of the current week (UTC), the feed's default range. */
+const currentWeekRange = () => {
+  const today = new Date();
+  const sunday = new Date(today.getTime() - today.getUTCDay() * DAY_MS);
+  return { from: dateOnly(sunday), to: dateOnly(new Date(sunday.getTime() + 6 * DAY_MS)) };
+};
 
 const activityPopulate: any = {
   user: true,
@@ -203,6 +218,66 @@ const resolvePlannedRun = async (strapi, payload, userId) => {
 };
 
 export default factories.createCoreController(UID, ({ strapi }) => ({
+  /**
+   * GET /app/running-activities/club-feed?from=YYYY-MM-DD&to=YYYY-MM-DD
+   * Runs of everyone in the active club, one entry per athlete and day, newest
+   * first (default: this Sunday–Saturday week, max 31 days). Any club member.
+   * No heart rate or map; Strava-sourced runs are left out.
+   */
+  async appClubFeed(ctx) {
+    const authUser = ctx.state.user;
+    if (!authUser) return ctx.unauthorized("Authentication required");
+
+    const actor = await getAuthenticatedUserWithClub(strapi, authUser.id);
+    const clubId = actor?.club?.id;
+    if (!clubId) return ctx.badRequest("Club is required to view the club feed");
+
+    const fallback = currentWeekRange();
+    const from = isValidDateOnly(String(ctx.query?.from || "")) ? String(ctx.query.from) : fallback.from;
+    const to = isValidDateOnly(String(ctx.query?.to || "")) ? String(ctx.query.to) : fallback.to;
+    const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS;
+    if (days < 0 || days > FEED_MAX_DAYS) {
+      return ctx.badRequest(`from..to must be 0 to ${FEED_MAX_DAYS} days`);
+    }
+
+    // Local days can differ from UTC by up to a day: read a margin, then keep by local date.
+    const items = (await strapi.entityService.findMany(UID, {
+      filters: {
+        user: { club: { id: { $eq: clubId } } },
+        source: { $ne: "strava" },
+        performedAt: {
+          $gte: new Date(Date.parse(`${from}T00:00:00Z`) - DAY_MS).toISOString(),
+          $lte: new Date(Date.parse(`${to}T23:59:59Z`) + DAY_MS).toISOString(),
+        },
+      },
+      fields: [
+        "id",
+        "performedAt",
+        "type",
+        "source",
+        "distanceKm",
+        "durationSec",
+        "elevationGain",
+        "notes",
+        "race",
+        "completed",
+        "qualityKm",
+        "rawPayload",
+      ],
+      populate: {
+        user: {
+          fields: ["id", "name", "lastname", "username"],
+          populate: { avatar: { fields: ["url", "formats"] } },
+        },
+      },
+      sort: { performedAt: "desc" },
+      limit: FEED_LIMIT,
+    } as any)) as any[];
+
+    const feed = buildClubFeed(items, { from, to });
+    return ctx.send({ data: feed.entries, meta: { from, to, ...feed.summary } });
+  },
+
   async appList(ctx) {
     const authUser = ctx.state.user;
     if (!authUser) return ctx.unauthorized("Authentication required");
