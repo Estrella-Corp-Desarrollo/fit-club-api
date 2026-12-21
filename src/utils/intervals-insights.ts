@@ -5,6 +5,8 @@
 
 import { weekInfoFromDate } from "./running-ranking";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 type FitnessRow = {
   date: string;
   ctl: number | null;
@@ -260,6 +262,116 @@ const estimateVdot = (efforts: any[]) => {
   return best ? { value: best.vdot, fromKey: best.key, fromLabel: best.label } : null;
 };
 
+/* ---------- Race time predicted from VDOT ---------- */
+
+/** Prediction windows: efforts of the last 8 weeks, compared with the 8 weeks before. */
+const PREDICTION_WEEKS_BACK = 8;
+
+const PREDICTED_DISTANCES = EFFORT_DISTANCES.filter((item) => item.meters >= VDOT_MIN_METERS);
+
+/** Seconds to run `meters` at a VDOT (inverse of vdotFromEffort, by bisection). */
+const timeForVdot = (vdot: number, meters: number) => {
+  if (!vdot || !meters) return null;
+  let fast = (meters / 1000) * 120; // 2:00/km
+  let slow = (meters / 1000) * 900; // 15:00/km
+  for (let step = 0; step < 60; step += 1) {
+    const middle = (fast + slow) / 2;
+    if ((vdotFromEffort(meters, middle) || 0) > vdot) fast = middle;
+    else slow = middle;
+  }
+  return Math.round((fast + slow) / 2);
+};
+
+/** Distance of a race from its name: "Maratón de Tijuana", "Medio Maratón", "10K Nocturno", "21k". */
+const raceDistanceFromName = (name: unknown) => {
+  const text = String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (!text.trim()) return null;
+  if (/medio|half|\b21([.,]1)?\s*k/.test(text)) return { meters: 21097.5, label: "Medio maratón" };
+  if (/maraton|marathon|\b42([.,]2)?\s*k/.test(text)) return { meters: 42195, label: "Maratón" };
+  const km = text.match(/\b(\d{1,2}(?:[.,]\d)?)\s*k(m|ms)?\b/);
+  if (km) {
+    const value = Number(km[1].replace(",", "."));
+    if (value >= 3 && value <= 100) return { meters: value * 1000, label: `${value}K` };
+  }
+  return null;
+};
+
+/**
+ * Goal time in seconds from free text ("sub 3:20", "45:00", "1:35:00").
+ * "a:b" reads as hours:minutes for a half or longer when a < 10, else minutes:seconds.
+ */
+const goalSecondsFromText = (goal: unknown, meters: number | null) => {
+  const match = String(goal || "").match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return null;
+  const [a, b, c] = [Number(match[1]), Number(match[2]), match[3] ? Number(match[3]) : null];
+  if (b >= 60 || (c !== null && c >= 60)) return null;
+  if (c !== null) return a * 3600 + b * 60 + c;
+  if (meters && meters >= 21000 && a < 10) return a * 3600 + b * 60;
+  return a * 60 + b;
+};
+
+/**
+ * Predicted race times from the VDOT of the last 8 weeks and of the 8 before, for the standard
+ * distances and for the athlete's target race (name, date and goal from the
+ * running profile). Informative: a training effort gives a cautious VDOT.
+ */
+const buildRacePrediction = ({
+  vdotNow,
+  vdotBefore,
+  event,
+  eventDate,
+  goal,
+  today,
+}: {
+  vdotNow: { value: number; fromLabel: string } | null;
+  vdotBefore: { value: number; fromLabel: string } | null;
+  event?: string | null;
+  eventDate?: string | null;
+  goal?: string | null;
+  today: string;
+}) => {
+  if (!vdotNow) return null;
+  const at = (vdot: { value: number } | null, meters: number) =>
+    vdot ? timeForVdot(vdot.value, meters) : null;
+  const distance = raceDistanceFromName(event);
+  const date = eventDate ? String(eventDate).slice(0, 10) : null;
+  const daysToGo = date
+    ? Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS)
+    : null;
+  const goalSeconds = goalSecondsFromText(goal, distance?.meters ?? null);
+  const targetNow = distance ? at(vdotNow, distance.meters) : null;
+
+  return {
+    weeksBack: PREDICTION_WEEKS_BACK,
+    vdotNow: vdotNow.value,
+    vdotBefore: vdotBefore?.value ?? null,
+    times: PREDICTED_DISTANCES.map((item) => ({
+      key: item.key,
+      label: item.label,
+      meters: item.meters,
+      now: at(vdotNow, item.meters),
+      before: at(vdotBefore, item.meters),
+    })),
+    target: distance
+      ? {
+          name: String(event || "").trim(),
+          label: distance.label,
+          meters: distance.meters,
+          date,
+          daysToGo: daysToGo !== null && daysToGo >= 0 ? daysToGo : null,
+          now: targetNow,
+          before: at(vdotBefore, distance.meters),
+          goal: goalSeconds,
+          /** Seconds still to cut to reach the goal (negative: already under it). */
+          gap: goalSeconds && targetNow ? targetNow - goalSeconds : null,
+        }
+      : null,
+  };
+};
+
 export {
   formBand,
   summarizeFitness,
@@ -270,4 +382,9 @@ export {
   estimateVdot,
   trainingPaces,
   vdotFromEffort,
+  timeForVdot,
+  raceDistanceFromName,
+  goalSecondsFromText,
+  buildRacePrediction,
+  PREDICTION_WEEKS_BACK,
 };
