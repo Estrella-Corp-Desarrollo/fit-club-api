@@ -23,7 +23,12 @@ import {
   buildRanking,
   normalizeName as rankingNormalizeName,
   profileToAthleteInfo,
+  rankingActivitiesFrom,
 } from "../../../utils/running-ranking";
+import { getCachedRanking, setCachedRanking } from "../../../utils/ranking-cache";
+
+/** Plans read before the latest one: wider than the ranking's 12 planned weeks, for gaps. */
+const RANKING_PLAN_LOOKBACK_DAYS = 30 * 7;
 
 const UID = "api::running-profile.running-profile";
 const PLANNED_RUN_UID = "api::planned-run.planned-run";
@@ -162,6 +167,9 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       return ctx.badRequest("Club is required to view running ranking");
     }
 
+    const cached = getCachedRanking(clubId);
+    if (cached) return ctx.send({ data: cached });
+
     const members = await strapi.db.query(USER_UID).findMany({
       where: { club: { id: clubId } },
       populate: { running_profile: true, role: true },
@@ -192,18 +200,56 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       });
     }
 
-    const [plannedRuns, activities, participations] = await Promise.all([
-      strapi.db.query(PLANNED_RUN_UID).findMany({
-        where: { user: { id: { $in: memberIds } } },
-        populate: { user: true },
-      }),
-      strapi.db.query(ACTIVITY_UID).findMany({
-        where: { user: { id: { $in: memberIds } } },
-        populate: { user: true },
-      }),
+    // Only the period the ranking shows (latest planned weeks / months), not
+    // the club's whole history, and only the columns it uses.
+    const latestPlan = await strapi.db.query(PLANNED_RUN_UID).findOne({
+      where: { user: { id: { $in: memberIds } } },
+      select: ["scheduledDate"],
+      orderBy: { scheduledDate: "desc" },
+    });
+    const plannedRuns = latestPlan?.scheduledDate
+      ? await strapi.db.query(PLANNED_RUN_UID).findMany({
+          where: {
+            user: { id: { $in: memberIds } },
+            scheduledDate: {
+              $gte: new Date(
+                Date.parse(`${String(latestPlan.scheduledDate).slice(0, 10)}T00:00:00Z`) -
+                  RANKING_PLAN_LOOKBACK_DAYS * 24 * 60 * 60 * 1000,
+              )
+                .toISOString()
+                .slice(0, 10),
+            },
+          },
+          select: ["scheduledDate", "type", "distanceKm", "externalId"],
+          populate: { user: { select: ["id"] } },
+        })
+      : [];
+    const planRows = aggregatePlanRows(plannedRuns, nameByUserId);
+    const activitiesFrom = rankingActivitiesFrom(planRows);
+
+    const [activities, participations] = await Promise.all([
+      activitiesFrom
+        ? strapi.db.query(ACTIVITY_UID).findMany({
+            where: {
+              user: { id: { $in: memberIds } },
+              performedAt: { $gte: `${activitiesFrom}T00:00:00.000Z` },
+            },
+            select: [
+              "performedAt",
+              "type",
+              "distanceKm",
+              "notes",
+              "qualityKm",
+              "race",
+              "completed",
+              "rawPayload",
+            ],
+            populate: { user: { select: ["id"] } },
+          })
+        : [],
       strapi.db.query(PARTICIPATION_UID).findMany({
         where: { athlete: { id: { $in: memberIds } } },
-        populate: { athlete: true, edition: true },
+        populate: { athlete: { select: ["id"] }, edition: { select: ["fecha"] } },
       }),
     ]);
 
@@ -220,12 +266,11 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
     }
     for (const member of roster) addRaceDate(member.id, member.running_profile?.eventDate);
 
-    const planRows = aggregatePlanRows(plannedRuns, nameByUserId);
     const rawRows = aggregateRawRows(activities, nameByUserId, raceDatesByUserId);
 
-    return ctx.send({
-      data: buildRanking({ athletes, planRows, rawRows }),
-    });
+    const data = buildRanking({ athletes, planRows, rawRows });
+    setCachedRanking(clubId, data);
+    return ctx.send({ data });
   },
 
   async appGetMine(ctx) {

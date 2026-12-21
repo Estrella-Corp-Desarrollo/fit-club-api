@@ -1,5 +1,6 @@
 import type { Core } from '@strapi/strapi';
 import { migrateActiveClubIntoClubs } from './utils/coach-clubs';
+import { RANKING_CACHE_MODELS, clearRankingCache } from './utils/ranking-cache';
 
 const PUBLIC_PASSWORD_RECOVERY_ACTIONS = [
   'plugin::users-permissions.auth.forgotPassword',
@@ -155,6 +156,17 @@ export default {
       ...AUTHENTICATED_RUNNING_ACTIONS,
       ...COACH_CLUB_ACTIONS,
     ]);
+
+    // Plans, runs or profiles changed: the cached ranking is out of date.
+    strapi.db.lifecycles.subscribe({
+      models: RANKING_CACHE_MODELS,
+      afterCreate: clearRankingCache,
+      afterCreateMany: clearRankingCache,
+      afterUpdate: clearRankingCache,
+      afterUpdateMany: clearRankingCache,
+      afterDelete: clearRankingCache,
+      afterDeleteMany: clearRankingCache,
+    });
 
     try {
       await migrateActiveClubIntoClubs(strapi);

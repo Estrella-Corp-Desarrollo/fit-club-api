@@ -31,7 +31,8 @@ Developer Settings de esa cuenta).
 | -------- | --- |
 | `INTERVALS_API_KEY` | Respaldo: API key para clubes sin `intervals-account`. |
 | `INTERVALS_COACH_ID` | Respaldo: athlete id de esa cuenta (`i12345`). |
-| `INTERVALS_SYNC_CRON` | Regla cron del polling. Default `*/30 * * * *`. |
+| `INTERVALS_SYNC_CRON` | Regla cron del polling. Default `*/30 5-23 * * *` (cada 30 min de 5:00 a 23:30). |
+| `INTERVALS_SYNC_TZ` | Zona horaria de esa regla. Default `America/Tijuana`. |
 | `INTERVALS_SYNC_ENABLED` | `false` apaga el polling. |
 | `CRON_ENABLED` | Cron de Strapi en general (default `true`). |
 
@@ -147,6 +148,13 @@ plan)/`trackDone` y `score` (0–100: km 60%, tirada larga 20%, pista 20%; lo qu
 se planeó esa semana no pesa). Cada atleta trae `recent`: promedio de las últimas
 4 semanas terminadas con plan (`score`, `kmPercent`, `metWeeks` ≥ 90%,
 `overWeeks` > 110%, tiradas largas y pistas hechas/planeadas).
+
+Lectura acotada: el ranking solo usa las últimas 12 semanas con plan y los últimos
+2 meses con plan, así que lee los planes de las 30 semanas anteriores al último y
+las carreras desde el domingo de la más antigua de esas semanas/meses
+(`rankingActivitiesFrom`), con solo las columnas que usa. La respuesta se guarda
+5 min por club (`src/utils/ranking-cache.ts`) y se borra al crear, editar o borrar
+planes, carreras o perfiles de carrera.
 
 ## Mapeo
 
