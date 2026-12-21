@@ -1,4 +1,8 @@
-import { getIntervalsSyncRule, isIntervalsSyncEnabled } from '../src/utils/intervals-config';
+import {
+  getIntervalsSyncRule,
+  getIntervalsSyncTz,
+  isIntervalsSyncEnabled,
+} from '../src/utils/intervals-config';
 import { syncAllConnections } from '../src/api/intervals-connection/services/intervals-sync';
 
 export default {
@@ -13,6 +17,7 @@ export default {
     },
     options: {
       rule: getIntervalsSyncRule(),
+      tz: getIntervalsSyncTz(),
     },
   },
 };

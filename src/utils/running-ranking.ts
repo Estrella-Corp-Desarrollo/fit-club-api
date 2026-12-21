@@ -359,6 +359,10 @@ type RawRow = {
 
 /** Weeks of history the "recent" summary (top mensual) averages. */
 const RECENT_WEEKS = 4;
+/** Latest planned weeks the ranking looks at (event probability; history uses 9 of them). */
+const RANKING_PLAN_WEEKS = 12;
+/** Latest planned months of the "Últimos 2 meses" tab. */
+const RANKING_MONTHS = 2;
 /** A week counts as met at this share of the planned km. */
 const MET_PERCENT = 90;
 /** Above this share of the planned km the athlete ran more than planned. */
@@ -628,7 +632,7 @@ export const buildRanking = ({
         ? right.year - left.year
         : right.month - left.month,
     )
-    .slice(0, 2);
+    .slice(0, RANKING_MONTHS);
 
   const monthlyAthletes: string[] = [];
 
@@ -726,7 +730,7 @@ export const buildRanking = ({
         (right.score ?? -1) - (left.score ?? -1) || right.average - left.average,
     );
 
-  const eventWeeks = weeks.slice(0, 12);
+  const eventWeeks = weeks.slice(0, RANKING_PLAN_WEEKS);
   const event = Object.values(athletes)
     .filter((athlete) => !eventIsEmpty(athlete.event))
     .map((athlete) => ({
@@ -998,6 +1002,48 @@ export const aggregatePlanRows = (
 };
 
 /** Day of the run where it was run: intervals' local start, else the UTC date. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Sunday (YYYY-MM-DD) of a FitClub week: the day before the ISO week's Monday. */
+export const sundayOfWeek = (week: number, year: number) => {
+  const jan4 = Date.UTC(year, 0, 4);
+  const jan4Day = new Date(jan4).getUTCDay() || 7;
+  const monday = jan4 - (jan4Day - 1) * DAY_MS + (week - 1) * 7 * DAY_MS;
+  return new Date(monday - DAY_MS).toISOString().slice(0, 10);
+};
+
+/**
+ * First day of runs buildRanking needs, so the ranking reads only that period
+ * instead of the club's whole history: the Sunday of the oldest of the latest
+ * RANKING_PLAN_WEEKS planned weeks or of the latest RANKING_MONTHS planned
+ * months, minus a day (runs are filtered by UTC time, weeks by local date).
+ * Null without plans (the ranking then uses no runs).
+ */
+export const rankingActivitiesFrom = (planRows: PlanRow[]) => {
+  const weeks = unique(
+    planRows.filter((row) => row.week && row.year).map((row) => `${row.year}_${row.week}`),
+  )
+    .map((value) => value.split("_").map(Number) as [number, number])
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1])
+    .slice(0, RANKING_PLAN_WEEKS);
+  const months = unique(
+    planRows.filter((row) => row.month && row.year).map((row) => `${row.year}_${row.month}`),
+  )
+    .map((value) => value.split("_").map(Number) as [number, number])
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1])
+    .slice(0, RANKING_MONTHS);
+  if (!weeks.length && !months.length) return null;
+
+  const starts = [
+    ...weeks.map(([year, week]) => sundayOfWeek(week, year)),
+    ...months.map(([year, month]) => {
+      const first = new Date(Date.UTC(year, month - 1, 1));
+      return new Date(first.getTime() - first.getUTCDay() * DAY_MS).toISOString().slice(0, 10);
+    }),
+  ].sort();
+  return new Date(Date.parse(`${starts[0]}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
+};
+
 const activityLocalDate = (activity: { performedAt?: string; rawPayload?: any }) => {
   const local = String(activity.rawPayload?.start_date_local || "");
   return /^\d{4}-\d{2}-\d{2}/.test(local)
