@@ -19,7 +19,9 @@ import { buildAttention, sundayOfDate } from "../../../utils/coach-attention";
 import { fullName, suggestUser } from "../../../utils/intervals-match";
 import {
   bestEfforts,
+  buildRacePrediction,
   estimateVdot,
+  PREDICTION_WEEKS_BACK,
   mapActivityDetail,
   trainingPaces,
   summarizeFitness,
@@ -794,12 +796,29 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
 
     try {
       const credentials = await credentialsForConnection(strapi as any, connection);
-      const [paceData, athlete] = await Promise.all([
+      // Race prediction: the last 8 weeks against the 8 before, so no effort counts in both.
+      const span = PREDICTION_WEEKS_BACK * 7 * DAY_MS;
+      const end = Date.parse(`${newest}T00:00:00Z`);
+      const eightWeekCurve = (blocksBack: number) =>
+        getPaceCurve(
+          credentials,
+          connection.intervalsAthleteId,
+          dateOnly(new Date(end - span * (blocksBack + 1) + DAY_MS)),
+          dateOnly(new Date(end - span * blocksBack)),
+        ).catch(() => null);
+      const [paceData, athlete, paceRecent, paceBefore, profile] = await Promise.all([
         getPaceCurve(credentials, connection.intervalsAthleteId, oldest, newest),
         fetchAthlete(credentials, connection.intervalsAthleteId).catch(() => null),
+        eightWeekCurve(0),
+        eightWeekCurve(1),
+        strapi.db
+          .query(PROFILE_UID)
+          .findOne({ where: { user: { id: access.target.id } }, select: ["event", "eventDate", "goal"] })
+          .catch(() => null),
       ]);
       const efforts = bestEfforts(paceData.curve, paceData.activities);
       const vdot = estimateVdot(efforts);
+      const vdotOf = (pace: any) => (pace ? estimateVdot(bestEfforts(pace.curve, pace.activities)) : null);
       const runSettings = Array.isArray((athlete as any)?.sportSettings)
         ? (athlete as any).sportSettings.find((setting) => setting?.types?.includes("Run"))
         : null;
@@ -809,6 +828,14 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
           efforts,
           vdot,
           paces: vdot ? trainingPaces(vdot.value) : null,
+          prediction: buildRacePrediction({
+            vdotNow: vdotOf(paceRecent),
+            vdotBefore: vdotOf(paceBefore),
+            event: (profile as any)?.event,
+            eventDate: (profile as any)?.eventDate,
+            goal: (profile as any)?.goal,
+            today: newest,
+          }),
           heartRate: {
             max: runSettings?.max_hr ?? null,
             threshold: runSettings?.lthr ?? null,
