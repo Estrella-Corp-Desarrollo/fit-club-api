@@ -7,7 +7,7 @@ export const KUDO_UID = "api::kudo.kudo";
 export const KUDO_TARGETS = ["training", "goal"] as const;
 export type KudoTarget = (typeof KUDO_TARGETS)[number];
 
-/** Names listed with a kudos count ("Ana, Luis y 3 más"). */
+/** Names listed with a kudos count ("Tú, Carlos, Angel +2"). */
 const NAMES_SHOWN = 3;
 
 /** Training target key: the feed entry id, "<userId>|YYYY-MM-DD". */
@@ -19,14 +19,33 @@ export const parseTrainingKey = (key: string) => {
 export const kudoUniqueKey = (giverId: number, targetType: KudoTarget, targetKey: string) =>
   `${giverId}|${targetType}|${targetKey}`;
 
-const personName = (user: any) =>
-  [user?.name, user?.lastname].filter(Boolean).join(" ").trim() || user?.username || "Alguien";
+const firstWord = (value: unknown) => String(value || "").trim().split(/\s+/)[0] || "";
+
+/** First name only ("Carlos"); the club knows each other. */
+const firstName = (user: any) => firstWord(user?.name) || firstWord(user?.username) || "Alguien";
+
+/** "Carlos P." when two givers of the same target share a first name. */
+const withInitial = (user: any) => {
+  const initial = firstWord(user?.lastname).charAt(0).toUpperCase();
+  return initial ? `${firstName(user)} ${initial}.` : firstName(user);
+};
+
+/** Short names for the givers shown, the viewer as "Tú". */
+const giverNames = (givers: any[], viewerId: number) => {
+  const others = givers.filter((giver) => Number(giver?.id) !== Number(viewerId));
+  const count = new Map<string, number>();
+  for (const giver of others) count.set(firstName(giver), (count.get(firstName(giver)) || 0) + 1);
+  const names = others.map((giver) =>
+    (count.get(firstName(giver)) || 0) > 1 ? withInitial(giver) : firstName(giver),
+  );
+  return givers.length > others.length ? ["Tú", ...names] : names;
+};
 
 export type KudosSummary = { count: number; mine: boolean; names: string[] };
 
 /**
  * Kudos per target for the club: count, whether the viewer gave one, and the
- * first givers' names (the viewer first). Keyed "<targetType>|<targetKey>".
+ * first givers' first names (the viewer as "Tú", first). Keyed "<targetType>|<targetKey>".
  */
 export const loadKudos = async (
   strapi: any,
@@ -46,19 +65,18 @@ export const loadKudos = async (
     orderBy: { createdAt: "asc" },
   })) as any[];
 
+  const giversByKey = new Map<string, any[]>();
   for (const row of rows) {
     const key = `${row.targetType}|${row.targetKey}`;
     const summary = result.get(key) || { count: 0, mine: false, names: [] };
     summary.count += 1;
-    if (Number(row.giver?.id) === Number(viewerId)) {
-      summary.mine = true;
-      summary.names.unshift("Tú");
-    } else {
-      summary.names.push(personName(row.giver));
-    }
+    if (Number(row.giver?.id) === Number(viewerId)) summary.mine = true;
     result.set(key, summary);
+    giversByKey.set(key, [...(giversByKey.get(key) || []), row.giver]);
   }
-  for (const summary of result.values()) summary.names = summary.names.slice(0, NAMES_SHOWN);
+  for (const [key, summary] of result) {
+    summary.names = giverNames(giversByKey.get(key) || [], viewerId).slice(0, NAMES_SHOWN);
+  }
   return result;
 };
 

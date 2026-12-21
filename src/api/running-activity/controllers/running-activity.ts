@@ -225,6 +225,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
    * Runs of everyone in the active club, one entry per athlete and day, newest
    * first (default: this Sunday–Saturday week, max 31 days). Any club member.
    * No heart rate or map; Strava-sourced runs are left out.
+   * `goalsOnly=1` returns only the approved goals of the range (no runs read).
    */
   async appClubFeed(ctx) {
     const authUser = ctx.state.user;
@@ -242,8 +243,10 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       return ctx.badRequest(`from..to must be 0 to ${FEED_MAX_DAYS} days`);
     }
 
+    const goalsOnly = ["1", "true"].includes(String(ctx.query?.goalsOnly || ""));
+
     // Local days can differ from UTC by up to a day: read a margin, then keep by local date.
-    const items = (await strapi.entityService.findMany(UID, {
+    const items = goalsOnly ? [] : ((await strapi.entityService.findMany(UID, {
       filters: {
         user: { club: { id: { $eq: clubId } } },
         source: { $ne: "strava" },
@@ -276,7 +279,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       },
       sort: { performedAt: "desc" },
       limit: FEED_LIMIT,
-    } as any)) as any[];
+    } as any)) as any[]);
 
     const goals = (await strapi.entityService.findMany(GOAL_UID, {
       filters: {
@@ -298,7 +301,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
     } as any)) as any[];
 
     // Plans of the weeks shown, for "42 de 60 km" on each training.
-    const plannedRuns = (await strapi.db.query(PLANNED_UID).findMany({
+    const plannedRuns = goalsOnly ? [] : ((await strapi.db.query(PLANNED_UID).findMany({
       where: {
         user: { club: { id: clubId } },
         scheduledDate: { $gte: weekStartOf(from), $lte: to },
@@ -306,7 +309,7 @@ export default factories.createCoreController(UID, ({ strapi }) => ({
       select: ["scheduledDate", "distanceKm"],
       populate: { user: { select: ["id"] } },
       limit: 5000,
-    })) as any[];
+    })) as any[]);
     const plannedKm = new Map<string, number>();
     for (const run of plannedRuns) {
       const km = Number(run.distanceKm) || 0;
