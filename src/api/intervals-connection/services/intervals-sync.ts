@@ -16,6 +16,13 @@ import {
   mapIntervalsActivityToRunning,
 } from "../../../utils/intervals-mapper";
 import { bestEfforts, estimateVdot, trainingPaces } from "../../../utils/intervals-insights";
+import {
+  HISTORY_DAYS,
+  LONG_RUN_MIN_SEC,
+  PROFILE_WINDOW_DAYS,
+  decouplingFromStreams,
+} from "../../../utils/performance-profile";
+import type { HistoryRun } from "../../../utils/performance-profile";
 import { QUALITY_MARGIN_SEC, fastStretches, parsePaceSec } from "../../../utils/run-quality";
 
 const CONNECTION_UID = "api::intervals-connection.intervals-connection";
@@ -36,6 +43,8 @@ const QUALITY_BATCH = 25;
 const QUALITY_LOOKBACK_DAYS = 63;
 /** Best efforts window used to estimate the threshold pace when the profile has none. */
 const QUALITY_VDOT_DAYS = 84;
+/** Long runs whose decoupling is computed per athlete and sync. */
+const DECOUPLING_BATCH = 8;
 
 type StrapiLike = {
   db?: { query: (uid: string) => { findOne: (params: any) => Promise<any> } };
@@ -350,14 +359,17 @@ const resolveThresholdSec = async (
   return vdot ? Math.round(trainingPaces(vdot.value).threshold) : null;
 };
 
-const fetchTimeDistance = async (credentials: Credentials | null, intervalsActivityId: string) => {
+const fetchStreams = async (
+  credentials: Credentials | null,
+  intervalsActivityId: string,
+  types: string,
+): Promise<Record<string, any[]>> => {
   const streams = (await intervalsFetch(credentials, `/activity/${intervalsActivityId}/streams`, {
-    types: "time,distance",
+    types,
   })) as any[];
-  const byType = Object.fromEntries(
+  return Object.fromEntries(
     (Array.isArray(streams) ? streams : []).map((stream) => [stream?.type, stream?.data || []]),
   );
-  return { time: byType.time || [], distance: byType.distance || [] };
 };
 
 /**
@@ -399,7 +411,11 @@ const analyzeQuality = async (strapi: StrapiLike, credentials: Credentials | nul
       let qualityKm = 0;
       let qualityTimeSec = 0;
       try {
-        const { time, distance } = await fetchTimeDistance(credentials, String(activity.externalId));
+        const { time, distance } = await fetchStreams(
+          credentials,
+          String(activity.externalId),
+          "time,distance",
+        );
         const fast = fastStretches(time, distance, cutoff);
         qualityKm = fast.km;
         qualityTimeSec = fast.seconds;
@@ -416,6 +432,61 @@ const analyzeQuality = async (strapi: StrapiLike, credentials: Credentials | nul
     result.skipped = "error";
     strapi.log.warn(
       `[intervals] quality analysis failed for ${connection.intervalsAthleteId}: ${error?.message || error}`,
+    );
+  }
+  return result;
+};
+
+/**
+ * Stores the aerobic decoupling of the athlete's recent long runs:
+ * intervals.icu leaves its own field empty for our runners. decouplingChecked
+ * marks the ones already read, including those without a usable value.
+ * Never fails the sync.
+ */
+const analyzeDecoupling = async (
+  strapi: StrapiLike,
+  credentials: Credentials | null,
+  connection: any,
+) => {
+  const result = { analyzed: 0, pending: 0, failed: false };
+  try {
+    const pending = (await strapi.entityService.findMany(ACTIVITY_UID, {
+      filters: {
+        user: { id: { $eq: connection.user.id } },
+        source: { $eq: "intervals" },
+        externalId: { $notNull: true },
+        durationSec: { $gte: LONG_RUN_MIN_SEC },
+        performedAt: { $gte: addDays(new Date(), -PROFILE_WINDOW_DAYS).toISOString() },
+        $or: [{ decouplingChecked: { $null: true } }, { decouplingChecked: { $eq: false } }],
+      },
+      sort: { performedAt: "desc" },
+      fields: ["id", "externalId"],
+      limit: DECOUPLING_BATCH,
+    } as any)) as any[];
+    result.pending = pending.length;
+
+    for (const activity of pending) {
+      let decouplingPct: number | null = null;
+      try {
+        const { time, distance, heartrate } = await fetchStreams(
+          credentials,
+          String(activity.externalId),
+          "time,distance,heartrate",
+        );
+        decouplingPct = decouplingFromStreams(time, distance, heartrate);
+      } catch (error: any) {
+        // Gone or without streams: mark it so it is not asked for again.
+        if (error?.status !== 404 && error?.status !== 422) throw error;
+      }
+      await strapi.entityService.update(ACTIVITY_UID, activity.id, {
+        data: { decouplingPct, decouplingChecked: true },
+      } as any);
+      result.analyzed += 1;
+    }
+  } catch (error: any) {
+    result.failed = true;
+    strapi.log.warn(
+      `[intervals] decoupling failed for ${connection.intervalsAthleteId}: ${error?.message || error}`,
     );
   }
   return result;
@@ -457,7 +528,8 @@ const syncConnection = async (strapi: StrapiLike, connection: any) => {
     } as any);
 
     const quality = await analyzeQuality(strapi, credentials, connection);
-    return { ok: true, ...summary, quality };
+    const decoupling = await analyzeDecoupling(strapi, credentials, connection);
+    return { ok: true, ...summary, quality, decoupling };
   } catch (error: any) {
     const message = error?.message || String(error);
     await strapi.entityService.update(CONNECTION_UID, connection.id, {
@@ -636,6 +708,52 @@ const getPaceCurve = async (
   return value;
 };
 
+const runHistoryCache = new Map<string, { expires: number; value: HistoryRun[] }>();
+
+/**
+ * The athlete's runs of the last year, read live: FitClub only stores the ones
+ * since the account was linked, too few for a baseline.
+ */
+const getRunHistory = async (
+  credentials: Credentials | null,
+  athleteId: string,
+  today: string,
+): Promise<HistoryRun[]> => {
+  const key = `${athleteId}:${today}`;
+  const cached = runHistoryCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value;
+
+  const rows = (await intervalsFetch(credentials, `/athlete/${athleteId}/activities`, {
+    oldest: toDateOnly(addDays(new Date(`${today}T00:00:00Z`), -HISTORY_DAYS)),
+    newest: today,
+    fields: [
+      "id",
+      "type",
+      "source",
+      "race",
+      "start_date_local",
+      "moving_time",
+      "distance",
+      "average_heartrate",
+      "gap",
+      "icu_training_load",
+    ].join(","),
+  })) as Record<string, any>[];
+
+  const value = (rows || [])
+    .filter((row) => isRunActivity(row) && !isStub(row) && row.start_date_local)
+    .map((row) => ({
+      date: String(row.start_date_local).slice(0, 10),
+      movingSec: Number(row.moving_time) || 0,
+      avgHr: Number(row.average_heartrate) || null,
+      gapSpeed: Number(row.gap) || null,
+      load: Number(row.icu_training_load) || 0,
+      race: row.race === true,
+    }));
+  runHistoryCache.set(key, { expires: Date.now() + DETAIL_CACHE_TTL_MS, value });
+  return value;
+};
+
 /** Calendar events (planned workouts, races, notes) — read only. */
 const getEvents = async (
   credentials: Credentials | null,
@@ -689,7 +807,9 @@ export {
   getActivityDetailRaw,
   getEvents,
   getPaceCurve,
+  getRunHistory,
   analyzeQuality,
+  analyzeDecoupling,
   getLastIntervalsActivityByUser,
   findConnectionByUserId,
   findConnectionByAthleteId,

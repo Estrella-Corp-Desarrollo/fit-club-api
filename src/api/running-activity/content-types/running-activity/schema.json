@@ -101,6 +101,13 @@
       "type": "integer",
       "min": 0
     },
+    "decouplingPct": {
+      "type": "decimal"
+    },
+    "decouplingChecked": {
+      "type": "boolean",
+      "default": false
+    },
     "race": {
       "type": "boolean",
       "default": false

@@ -1027,6 +1027,9 @@ export interface ApiRunningActivityRunningActivity
     createdAt: Schema.Attribute.DateTime;
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
+    decouplingChecked: Schema.Attribute.Boolean &
+      Schema.Attribute.DefaultTo<false>;
+    decouplingPct: Schema.Attribute.Decimal;
     distanceKm: Schema.Attribute.Decimal &
       Schema.Attribute.SetMinMax<
         {
