@@ -381,6 +381,7 @@ export {
   bestEfforts,
   estimateVdot,
   trainingPaces,
+  vo2AtVelocity,
   vdotFromEffort,
   timeForVdot,
   raceDistanceFromName,

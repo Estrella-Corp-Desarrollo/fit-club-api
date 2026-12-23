@@ -13,6 +13,7 @@
     "strapi": "strapi",
     "smoke:running": "node ./scripts/smoke-running-api.js",
     "test:strava-mapper": "node ./scripts/test-strava-mapper.js",
+    "test:performance-profile": "node ./scripts/test-performance-profile.js",
     "strava:webhook": "node ./scripts/strava-register-webhook.mjs",
     "import:sheets-running": "node ./scripts/import-sheets-running.mjs",
     "import:sheets-running:dry": "node ./scripts/import-sheets-running.mjs --dry-run",

@@ -64,6 +64,7 @@ Developer Settings de esa cuenta).
 | `GET` | `/app/intervals/activities/:id/detail` | `:id` = running-activity. En vivo: tiempo en zonas de FC (bpm) y de ritmo, vueltas/series. Caché 30 min |
 | `GET` | `/app/intervals/events?userId=&oldest=&newest=` | Calendario del atleta en intervals.icu (planeados, carreras, notas), solo lectura. Default −7…+28 días, máx 120 |
 | `GET` | `/app/intervals/best-efforts?userId=&days=84` | Mejor tiempo por distancia (1 km, 5K, 10K, medio, maratón) en los últimos N días (28–365, default 84) con la actividad de origen, VDOT de Daniels (solo esfuerzos de 5K o más), ritmos de referencia E/T/I/R y FC máx/umbral/reposo de intervals.icu. `prediction`: tiempo estimado por VDOT para 5K/10K/medio/maratón con el VDOT de las últimas 8 semanas (`now`) y de las 8 anteriores (`before`, ventanas sin traslape), y `target` con la carrera del perfil de carrera (distancia sacada del nombre: «Maratón…», «Medio…», «21k», «10K…»), días que faltan, meta (`goal` del perfil: «sub 3:20», «45:00», «1:35:00») y `gap` en segundos (negativo = ya por debajo). Solo informativo: no guarda nada |
+| `GET` | `/app/intervals/performance-profile?userId=` | Perfil de rendimiento: 5 ejes 0–100 con fortalezas y áreas de mejora del propio atleta (ver abajo). Propio o coach del club activo |
 
 **Sin conexión no hay error:** los GET responden 200 con `data` vacía y `meta.connected: false`;
 si intervals.icu no responde, `meta.unavailable: true` (detalle: `meta.available: false` con
@@ -113,6 +114,31 @@ FitClubWeb `src/utils/weekPlan.js`), por día:
 
 Las carreras no cuentan como pista: `race` de intervals, o en el ranking los días
 de una participación registrada (edición) o de la fecha de evento del perfil.
+
+## Perfil de rendimiento
+
+`src/utils/performance-profile.ts` (pruebas: `npm run test:performance-profile`). Todo se
+basa en ritmo y FC: los atletas del club no traen watts por actividad. 60 = lo esperable,
+salvo resistencia (90).
+
+| Eje | Cálculo |
+| --- | ------- |
+| `speed` | Mejor 400 m en 84 días contra el estándar de su edad y sexo. **Sin tabla de 400 m todavía:** `score: null`, `reason: no_reference_table` |
+| `threshold` | `thresholdPace` del coach o, si no hay, VDOT → 10K equivalente contra el estándar de ruta 2025 (18–90 años, `src/utils/age-standards.ts`, CC0) |
+| `endurance` | Mediana de `decouplingPct` de 3–6 tiradas de ≥ 60 min en 84 días, sin carreras, series ni mucho desnivel (≤ 5% = 90–100) |
+| `efficiency` | GAP / FC de cada carrera de las últimas 6 semanas contra las de los 6 meses previos con pulso similar (±5 lpm). Mide progreso, no nivel |
+| `consistency` | Mitad CTL de carrera / su máximo del año; mitad días corridos por semana en las últimas 6 (3 = completo). En `tapering` se lee como estaba 14 días antes |
+
+- Un eje sin datos trae `score: null` y `reason`, nunca 0. `meta.missing` dice si falta
+  `birthdate` o `gender`; `meta.sexMismatch`, si no coincide con intervals.icu (el registro
+  preselecciona `M`).
+- `unreliable_gps`: marca más rápida que el estándar mundial (GPS malo o una bici guardada
+  como carrera); no se puntúa.
+- `strengths` / `improvements`: ejes a ≥ 8 puntos del promedio del propio atleta, cada uno
+  medido desde lo esperable en ese eje. Con menos de 3 ejes confiables, `enoughData: false`.
+- `decouplingPct` se calcula en cada sync (hasta 8 tiradas por atleta) porque intervals.icu
+  deja vacío su campo `decoupling`. `decouplingChecked` marca las ya leídas; más de ±25% se
+  descarta como dato malo. No hay datos de clima, así que el calor no se descuenta.
 
 ## Atención del coach
 

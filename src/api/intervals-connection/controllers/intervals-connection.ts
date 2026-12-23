@@ -29,6 +29,12 @@ import {
   weeklyBuckets,
 } from "../../../utils/intervals-insights";
 import {
+  PROFILE_WINDOW_DAYS,
+  ageOn,
+  buildPerformanceProfile,
+  normalizeSex,
+} from "../../../utils/performance-profile";
+import {
   CONNECTION_UID,
   credentialsForConnection,
   fetchAthlete,
@@ -38,6 +44,7 @@ import {
   getEvents,
   getFitness,
   getPaceCurve,
+  getRunHistory,
   getLastIntervalsActivityByUser,
   linkConnection,
   resolveCredentials,
@@ -847,6 +854,96 @@ export default factories.createCoreController(CONNECTION_UID, ({ strapi }) => ({
     } catch (error: any) {
       strapi.log.warn(`[intervals] best efforts ${connection.intervalsAthleteId}: ${error?.message || error}`);
       return ctx.send({ data: null, meta: { connected: true, unavailable: true, days, oldest, newest } });
+    }
+  },
+
+  /**
+   * GET /app/intervals/performance-profile?userId= — five 0–100 axes and the
+   * runner's own strengths / areas to improve. Self, or the coach of the active
+   * club. Axes without data come with score null and a reason.
+   */
+  async appPerformanceProfile(ctx) {
+    const authUser = ctx.state.user;
+    if (!authUser) return ctx.unauthorized("Authentication required");
+
+    const access = await assertClubAthleteAccess(strapi, authUser, ctx.query?.userId || authUser.id);
+    if (access.error) return respondAccessError(ctx, access);
+
+    const connection = await findConnectionByUserId(strapi as any, access.target.id);
+    if (!connection || connection.active === false) {
+      return ctx.send({ data: null, meta: { connected: false } });
+    }
+
+    const today = dateOnly(new Date());
+    const from = dateOnly(new Date(Date.now() - PROFILE_WINDOW_DAYS * DAY_MS));
+    try {
+      const credentials = await credentialsForConnection(strapi as any, connection);
+      const athleteId = connection.intervalsAthleteId;
+      const [paceData, history, athlete, profile, stored] = await Promise.all([
+        getPaceCurve(credentials, athleteId, from, today),
+        getRunHistory(credentials, athleteId, today),
+        fetchAthlete(credentials, athleteId).catch(() => null) as Promise<any>,
+        strapi.db.query(PROFILE_UID).findOne({
+          where: { user: { id: access.target.id } },
+          select: ["thresholdPace", "phase"],
+        }) as Promise<any>,
+        strapi.db.query(ACTIVITY_UID).findMany({
+          where: {
+            user: { id: access.target.id },
+            decouplingPct: { $notNull: true },
+            performedAt: { $gte: `${from}T00:00:00.000Z` },
+          },
+          select: [
+            "id",
+            "performedAt",
+            "durationSec",
+            "distanceKm",
+            "decouplingPct",
+            "elevationGain",
+            "qualityKm",
+            "race",
+          ],
+        }) as Promise<any[]>,
+      ]);
+
+      // FitClub's data wins (the coach can fix it); intervals.icu fills the gaps.
+      const ownSex = normalizeSex(access.target.gender);
+      const icuSex = normalizeSex(athlete?.sex);
+      const sex = ownSex || icuSex;
+      const age = ageOn(access.target.birthdate, today) ?? ageOn(athlete?.icu_date_of_birth, today);
+
+      return ctx.send({
+        data: buildPerformanceProfile({
+          today,
+          bio: { sex, age },
+          coachPace: profile?.thresholdPace,
+          vdot: estimateVdot(bestEfforts(paceData.curve, paceData.activities))?.value,
+          phase: profile?.phase,
+          curve: paceData.curve,
+          history,
+          longRuns: stored.map((run) => ({
+            date: new Date(run.performedAt).toISOString().slice(0, 10),
+            durationSec: Number(run.durationSec) || 0,
+            distanceKm: Number(run.distanceKm) || 0,
+            decouplingPct: Number(run.decouplingPct),
+            elevationGain: run.elevationGain,
+            qualityKm: run.qualityKm != null ? Number(run.qualityKm) : null,
+            race: Boolean(run.race),
+          })),
+        }),
+        meta: {
+          connected: true,
+          windowDays: PROFILE_WINDOW_DAYS,
+          missing: [age === null ? "birthdate" : null, sex ? null : "gender"].filter(Boolean),
+          // Sign-up preselects "M", so a disagreement is worth a look.
+          sexMismatch: Boolean(ownSex && icuSex && ownSex !== icuSex),
+        },
+      });
+    } catch (error: any) {
+      strapi.log.warn(
+        `[intervals] performance profile ${connection.intervalsAthleteId}: ${error?.message || error}`,
+      );
+      return ctx.send({ data: null, meta: { connected: true, unavailable: true } });
     }
   },
 }));

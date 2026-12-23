@@ -84,5 +84,11 @@ export default {
       handler: "intervals-connection.appBestEfforts",
       config: { policies: [], middlewares: [] },
     },
+    {
+      method: "GET",
+      path: "/app/intervals/performance-profile",
+      handler: "intervals-connection.appPerformanceProfile",
+      config: { policies: [], middlewares: [] },
+    },
   ],
 };

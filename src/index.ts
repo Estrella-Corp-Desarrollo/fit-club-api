@@ -77,6 +77,7 @@ const AUTHENTICATED_RUNNING_ACTIONS = [
   'api::intervals-connection.intervals-connection.appActivityDetail',
   'api::intervals-connection.intervals-connection.appEvents',
   'api::intervals-connection.intervals-connection.appBestEfforts',
+  'api::intervals-connection.intervals-connection.appPerformanceProfile',
 ];
 
 const COACH_CLUB_ACTIONS = [
